@@ -1,7 +1,7 @@
 # 0.1.0a1 — 开发预览
 
 本版本对外项目名为 **agentrouter-checkin**，Python 模块仍为 `checkin_app`。
-配套文档见 [README](../README.md)、[生产部署与验收指南](DEPLOYMENT.md)、[技术架构说明](ARCHITECTURE.md) 与 [CHANGELOG](../CHANGELOG.md)。
+配套文档见 [README](../README.md)、[生产部署与验收指南](DEPLOYMENT.md)、[技术架构说明](ARCHITECTURE.md)、[安全策略](../SECURITY.md) 与 [CHANGELOG](../CHANGELOG.md)。
 真实站点和连续 7 天运行仍需在部署到目标服务器后按验收清单核实。
 
 ## 修复内容
@@ -50,10 +50,10 @@
 
 最终验证（2026-11-29，Linux x86_64 / CPython 3.12）：
 
-- 发布配置下全量生产目录先通过 373 项；补充坏密文显式恢复与内置站点运行参数路由回归后，最终包内测试为 **378 项**。
-- 真正的新虚拟环境使用 62 项开发哈希锁离线安装，`pip check` 通过；确认应用从该虚拟环境的 site-packages 导入。
+- 发布配置下全量生产目录先通过 373 项；补充坏密文显式恢复、内置站点运行参数路由与包版本元数据断言后，最终包内测试为 **379 项**。
+- 真正的新虚拟环境使用 63 项开发哈希锁（含 `editables==0.6`）安装，`pip check` 通过；确认应用从该虚拟环境的 site-packages 导入，并通过 `tests/conftest.py` 彻底隔离宿主环境变量干扰。
 - wheel 安装与 sdist 重建安装均通过独立测试树验证，临时测试树不包含生产源码、poc 或 reference。
-- 锁文件全部 wheel 已从可用镜像实际下载并校验，运行依赖 49 项，开发闭包 62 项。FastAPI 0.165.0 保留并经新环境验证。
+- 锁文件全部 wheel 已从官方 PyPI / 镜像校验通过，运行依赖 49 项，开发闭包 63 项，构建闭包 8 项。
 - Docker 最终镜像构建成功；临时容器只使用假令牌、后台任务关闭、只读根文件系统，以 UID 10001 通过 `/healthz` 和真实 Node challenge fixture 核验。
 - 构建归档检查确认 wheel/sdist 带 LICENSE、THIRD_PARTY_NOTICES 和 HTMX 许可，sdist 含 fixture；旧研究与过程文档没有入包。
 

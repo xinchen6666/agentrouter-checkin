@@ -123,7 +123,7 @@ docker compose exec -T checkin python /app/scripts/verify_links.py --public-only
 ### 5.2 身份绑定与权限控制
 1. 打开 Web 管理台 **Bot 绑定** 页面，选择平台并填入用户的飞书 `open_id`（或 Telegram `user_id`），点击生成绑定码（10 分钟有效，一次性使用）。
 2. 在下方消费表单填入该绑定码与目标会话 `chat_id`；如需允许该身份在聊天里触发 `/签到`、`/暂停`、`/恢复`，勾选 **授予管理员控制权限**。
-3. 未绑定或已停用的身份发送任何消息均保持静默不响应；所有账号密码/Cookie 更新只能在 Web 管理台操作，Bot 永不接收凭据。
+3. 未绑定或已停用的身份发送任何消息均保持静默不响应；所有账号凭据与身份信息更新只能在 Web 管理台操作，Bot 永不接收凭据。
 
 ---
 
@@ -161,3 +161,16 @@ chmod 600 "./$snapshot"
 - [ ] AnyRouter（导入本站 Session）与 AgentRouter（邮箱密码）各手动触发一次签到，核对当日 `type=4` 流水时间、额度换算与二次重登退出方法（默认 `GET`，`404/405` 自动回退 `POST`）。
 - [ ] 飞书 / Telegram 收到预期通知卡片，且管理员 `/状态`、`/余额`、`/签到` 指令及重启后消息去重正常。
 - [ ] 连续观察 7 天定时调度（随机抖动、同站串行间隔、避峰窗口），无误重放、无未预期 `manual_hold` 熔断，并完成一次备份演练。
+
+---
+
+## 8. 常见问题排障（Troubleshooting）
+
+| 现象 | 常见原因 | 排查与解决方式 |
+| :--- | :--- | :--- |
+| 访问页面返回 `503 {"detail":"ADMIN_TOKEN is not configured"}` | `.env` 中 `ADMIN_TOKEN` 为空或未挂载进容器 | 检查 `.env` 中 `ADMIN_TOKEN` 是否已生成随机值，执行 `docker compose up -d` 重新加载环境变量 |
+| 访问页面返回 `401 Administrator authentication required` | Nginx 未注入 `X-Admin-Token` 或与容器 `.env` 不一致 | 核对 `/etc/nginx/snippets/checkin-admin-token.conf` 与 `.env` 中的 `ADMIN_TOKEN` 是否完全一致，重载 Nginx |
+| 点击保存/签到报 `403 请求来源无效，请刷新页面后重试` | `.env` 的 `PUBLIC_BASE_URL` 与浏览器地址栏域名/协议不一致，或 Nginx 漏传 `Host` / `X-Forwarded-Proto` | 确认 `PUBLIC_BASE_URL=https://你的真实域名`（无尾部 `/`），并核对 `deploy/nginx.conf` 中的反代请求头 |
+| 账号状态显示 `人工暂停（manual_hold）` | 上游返回 `401/403`（如 Session 过期、密码变更）、连续 3 次失败，或容器在上游调用途中遭遇硬重启 | 点击账号行的“运行历史”查看诊断详情并核对上游当日流水；在网页更新凭据后点击 **解除人工暂停** |
+| 状态显示 `待核验（unverified）` 且当天不再自动重试 | 签到/登录写请求遇到超时或 `5xx`，且紧随其后的流水查询暂未见到今日 `type=4` 记录 | 这是防重复提交保护；可登录目标站点查看是否已签，若确认未签可在 Web 点击 **立即签到** 手动触发一次 |
+| 启动报错 `Unable to decrypt` 或拒绝自动创建密钥 | 数据库已有加密凭据，但 `/app/.secrets/credential.key` 丢失或与数据库不匹配 | 恢复与该数据库配对的原始 `credential.key`（权限 `0600`，属主 `10001:10001`）；切勿用无关新密钥强行替换 |

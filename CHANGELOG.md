@@ -20,4 +20,4 @@ All notable changes to **agentrouter-checkin** are documented in this file.
   - Feishu WebSocket long-connection and Telegram long-polling bot services with Web-only binding codes, admin grant/revoke controls, persistent `bot_messages` deduplication (`F06`), and persisted Telegram update offsets.
 - **Deployment, Verification & Release Tooling**:
   - Hardened multi-stage `Dockerfile` (non-root UID `10001`, read-only rootfs, hash-locked wheels), `compose.yaml`, `deploy/nginx.conf`, and `deploy/backup.py` online SQLite backup tool.
-  - Stage 0 connectivity probe (`scripts/verify_links.py`), isolated wheel/sdist verifier (`scripts/check_release.py`), container smoke test (`scripts/docker_smoke.py`), GitHub Actions CI workflow, and 378 offline regression tests.
+  - Stage 0 connectivity probe (`scripts/verify_links.py`), isolated wheel/sdist verifier (`scripts/check_release.py`), container smoke test (`scripts/docker_smoke.py`), security policy (`SECURITY.md`), GitHub Actions CI workflow, and 379 offline regression tests.

@@ -61,7 +61,7 @@ packages = ["checkin_app"]
 include = [
   "/checkin_app", "/tests", "/scripts", "/deploy",
   "/docs/RELEASE_NOTES.md", "/docs/DEPLOYMENT.md", "/docs/ARCHITECTURE.md",
-  "/README.md", "/CHANGELOG.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
+  "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
   "/requirements*.lock", "/Dockerfile", "/compose.yaml", "/.env.example", "/.dockerignore",
   "/.github/workflows/ci.yml", "/.gitignore",
 ]

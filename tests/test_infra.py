@@ -9,6 +9,9 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 import pytest
 
+from importlib.metadata import version
+
+import checkin_app
 from checkin_app.infra.db import create_db_engine, init_db
 from checkin_app.infra.models import AccountModel, NotificationOutboxModel, RunLogModel, SiteModel
 from checkin_app.infra.secrets import PasswordHasher, SecretBox
@@ -95,3 +98,8 @@ def test_runlog_and_outbox_rollback_together(tmp_path):
     with Session(engine) as session:
         assert session.exec(select(RunLogModel)).all() == []
         assert session.exec(select(NotificationOutboxModel)).all() == []
+
+
+def test_package_version_matches_distribution_metadata():
+    assert checkin_app.__version__ == version("agentrouter-checkin")
+    assert checkin_app.__file__ is not None
