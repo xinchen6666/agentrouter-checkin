@@ -1,0 +1,36 @@
+services:
+  checkin:
+    build: .
+    image: agentrouter-checkin:0.1.0a1
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN in .env before starting}
+      DB_URL: ${DB_URL:-sqlite:////app/data/checkin.db}
+      SECRET_KEY_PATH: /app/.secrets/credential.key
+      INSTANCE_LOCK_PATH: /app/data/.web.lock
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set your HTTPS origin in .env, for example https://checkin.example.com}
+      ENABLE_BACKGROUND_TASKS: "true"
+    command: ["uvicorn", "checkin_app.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1", "--no-access-log"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - checkin-data:/app/data
+      - checkin-secrets:/app/.secrets
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  checkin-data:
+  checkin-secrets:

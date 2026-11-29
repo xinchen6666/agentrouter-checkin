@@ -1,0 +1,6 @@
+{% extends 'base.html' %}
+{% block title %}运行概览 · 签到管理{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">CHECKIN</p><h1>运行概览</h1><p class="muted">每个站点按自己的时区统计今日签到，奖励仅计算已确认部分。</p></div><a class="button" href="/accounts">管理账号 →</a></div>
+{% include '_stats.html' %}
+{% endblock %}

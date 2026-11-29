@@ -1,0 +1,68 @@
+[project]
+name = "agentrouter-checkin"
+version = "0.1.0a1"
+description = "Single-instance AgentRouter and AnyRouter check-in manager with conservative verification"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "checkin_app/web/static/HTMX-LICENSE.txt"]
+authors = [{name = "xinchen6666"}]
+requires-python = ">=3.12,<3.13"
+keywords = ["agentrouter", "anyrouter", "newapi", "checkin", "fastapi", "feishu", "telegram"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Web Environment",
+  "Framework :: FastAPI",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Private :: Do Not Upload",
+]
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn[standard]==0.55.0",
+  "sqlmodel==0.0.50",
+  "pydantic-settings==2.16.3",
+  "cryptography==50.0.2",
+  "argon2-cffi==25.1.0",
+  "croniter==7.0.0",
+  "curl_cffi==0.17.0",
+  "httpx[http2,socks]==0.29.0",
+  "lark-oapi==1.9.0",
+  "jinja2==3.1.6",
+  "python-multipart==0.0.34",
+  "itsdangerous==2.2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "respx==0.23.1", "build==1.6.1", "hatchling==1.33.0"]
+
+[project.urls]
+Homepage = "https://github.com/xinchen6666/agentrouter-checkin"
+Repository = "https://github.com/xinchen6666/agentrouter-checkin.git"
+Issues = "https://github.com/xinchen6666/agentrouter-checkin/issues"
+Changelog = "https://github.com/xinchen6666/agentrouter-checkin/blob/main/CHANGELOG.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["checkin_app"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/checkin_app", "/tests", "/scripts", "/deploy",
+  "/docs/RELEASE_NOTES.md", "/docs/DEPLOYMENT.md", "/docs/ARCHITECTURE.md",
+  "/README.md", "/CHANGELOG.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
+  "/requirements*.lock", "/Dockerfile", "/compose.yaml", "/.env.example", "/.dockerignore",
+  "/.github/workflows/ci.yml", "/.gitignore",
+]
+exclude = ["**/__pycache__", "**/*.pyc", "reference", "poc"]
