@@ -261,7 +261,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ### 📚 文档导航
 - **[生产部署与上线验收指南 (`docs/DEPLOYMENT.md`)](docs/DEPLOYMENT.md)**：Nginx 双层鉴权、探针诊断、备份恢复、版本迁移与 7 天验收核对表
 - **[技术架构说明 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：分层职责、五态签到状态机、`F01–F07` 并发与崩溃恢复机制解析
-- **[版本发布说明 (`docs/RELEASE_NOTES.md`)](docs/RELEASE_NOTES.md)** & **[变更日志 (`CHANGELOG.md`)](CHANGELOG.md)**
+- **[版本发布说明 (`docs/RELEASE_NOTES.md`)](docs/RELEASE_NOTES.md)` & **[变更日志 (`CHANGELOG.md`)](CHANGELOG.md)**
 - **[安全策略与威胁边界 (`SECURITY.md`)](SECURITY.md)**
 
 ---
