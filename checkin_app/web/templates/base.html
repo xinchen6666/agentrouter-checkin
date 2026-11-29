@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"timeout":240000}'>
+  <title>{% block title %}签到管理{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css').path }}">
+  <script src="{{ url_for('static', path='htmx.min.js').path }}" defer></script>
+  <script src="{{ url_for('static', path='app.js').path }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">签到管理</a>
+    <nav aria-label="主导航">
+      <a href="/" {% if active == '/' %}aria-current="page"{% endif %}>概览</a>
+      <a href="/accounts" {% if active.startswith('/accounts') %}aria-current="page"{% endif %}>账号</a>
+      <a href="/sites" {% if active == '/sites' %}aria-current="page"{% endif %}>站点</a>
+      <a href="/binding" {% if active.startswith('/binding') %}aria-current="page"{% endif %}>Bot 绑定</a>
+    </nav>
+    <span class="private-label">私人管理面板</span>
+  </header>
+  <main id="main">
+    <div id="flash" role="status" aria-live="polite"></div>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>凭据加密保存 · 时间按站点时区解释 · 单实例调度</footer>
+</body>
+</html>

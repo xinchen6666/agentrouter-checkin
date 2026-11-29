@@ -1,0 +1,2 @@
+{% if notice %}<tr class="notice"><td colspan="5" role="status">{{ notice }}</td></tr>{% endif %}
+{% for account in accounts %}{% include '_account_row.html' %}{% else %}<tr><td colspan="5" class="empty">暂无账号。展开下方“添加账号”开始配置。</td></tr>{% endfor %}

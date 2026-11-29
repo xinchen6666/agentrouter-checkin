@@ -1,0 +1,6 @@
+<form method="post" action="/binding/consume" hx-post="/binding/consume" hx-target="#binding-feedback" hx-swap="innerHTML" hx-disabled-elt="find button" data-reset-on-success>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid"><label>平台<select name="platform"><option value="feishu">飞书</option><option value="telegram">Telegram</option></select></label><label>平台用户 ID<input name="user_id" required maxlength="256" autocomplete="off"></label><label>会话 chat_id<input name="chat_id" required maxlength="256" autocomplete="off"></label><label>绑定码<input name="code" required maxlength="256" autocomplete="off" spellcheck="false"></label></div>
+  <label><span><input name="is_admin" type="checkbox" value="true"> 授予管理员控制权限（允许飞书/TG 触发签到、暂停与恢复）</span></label>
+  <button type="submit">确认绑定</button>
+</form>

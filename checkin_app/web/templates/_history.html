@@ -1,0 +1,4 @@
+<section class="panel"><h2>{{ account.name }} · 最近 50 次运行</h2>
+{% for run in runs %}<article class="run"><div class="section-heading"><strong>{{ status_label(run.status) }}</strong><small>{{ run.started_at|display_time }} · {{ run.trigger }}</small></div><p>{{ run.message }}</p><p>已确认奖励：${{ '%.2f'|format(run.reward) }} · 余额变动：{{ run.balance_delta }}</p><details><summary>核验证据与请求记录</summary><pre>{{ run.evidence|tojson(indent=2) }}</pre><pre>{{ run.traces|tojson(indent=2) }}</pre></details></article>
+{% else %}<p class="empty">尚无运行记录。</p>{% endfor %}
+</section>

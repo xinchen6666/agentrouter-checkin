@@ -1,0 +1,17 @@
+<section id="dashboard-stats" hx-get="/" hx-trigger="every 30s" hx-swap="outerHTML" aria-label="签到统计">
+  <div class="stats-grid">
+    <article class="stat"><span>今日成功 / 已签</span><strong>{{ stats.success }}</strong></article>
+    <article class="stat"><span>今日失败</span><strong>{{ stats.failed }}</strong></article>
+    <article class="stat"><span>待核验</span><strong>{{ stats.unverified }}</strong></article>
+    <article class="stat"><span>需人工处理</span><strong>{{ stats.manual_required }}</strong></article>
+    <article class="stat"><span>今日确认奖励</span><strong>${{ '%.2f'|format(stats.reward) }}</strong></article>
+    <article class="stat"><span>累计确认奖励</span><strong>${{ '%.2f'|format(stats.total_reward) }}</strong></article>
+  </div>
+  <section class="panel"><div class="section-heading"><h2>站点概况</h2><button hx-get="/" hx-target="#dashboard-stats" hx-swap="outerHTML">刷新统计</button></div>
+    <div class="table-scroll"><table><thead><tr><th>站点</th><th>日期 / 时区</th><th>成功</th><th>失败</th><th>待核验 / 人工</th><th>今日奖励</th></tr></thead><tbody>
+    {% for site in stats.sites.values() %}
+      <tr><td>{{ site.site_name }}</td><td>{{ site.date }}<small>{{ site.timezone }}</small></td><td>{{ site.success }}</td><td>{{ site.failed }}</td><td>{{ site.unverified }} / {{ site.manual_required }}</td><td>${{ '%.2f'|format(site.reward) }}</td></tr>
+    {% else %}<tr><td colspan="6" class="empty">暂无站点。</td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+</section>

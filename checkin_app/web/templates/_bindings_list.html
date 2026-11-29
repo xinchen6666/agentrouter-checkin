@@ -1,0 +1,18 @@
+<section id="bindings-list" class="panel"{% if bindings_oob %} hx-swap-oob="outerHTML"{% endif %}>
+  <h2>已绑定身份列表</h2>
+  <p class="muted">管理员可执行签到、暂停与恢复。停用后 Bot 不再响应该身份；删除后需重新绑定。</p>
+  {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+  <div class="table-scroll"><table><thead><tr><th>平台 / 用户 ID</th><th>会话 / 显示名</th><th>权限</th><th>状态 / 创建时间</th><th>操作</th></tr></thead><tbody>
+    {% for binding in bindings %}<tr id="binding-row-{{ binding.id }}">
+      <td><strong>{{ binding.platform }}</strong><small>{{ binding.user_id }}</small></td>
+      <td>{{ binding.chat_id or '所有会话' }}<small>{{ binding.display_name or '未设置显示名' }}</small></td>
+      <td>{{ '管理员' if binding.is_admin else '仅查询' }}</td>
+      <td>{{ '已启用' if binding.enabled else '已停用' }}<small>{{ binding.created_at | display_time }}</small></td>
+      <td><div class="actions">
+        <form method="post" action="/binding/{{ binding.id }}/admin" hx-post="/binding/{{ binding.id }}/admin" hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ '撤销管理员' if binding.is_admin else '设为管理员' }}</button></form>
+        <form method="post" action="/binding/{{ binding.id }}/toggle" hx-post="/binding/{{ binding.id }}/toggle" hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ '停用绑定' if binding.enabled else '启用绑定' }}</button></form>
+        <form method="post" action="/binding/{{ binding.id }}/delete" hx-post="/binding/{{ binding.id }}/delete" hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button" hx-confirm="确认删除此绑定身份？删除后需要重新绑定。"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="danger" type="submit">删除绑定</button></form>
+      </div></td>
+    </tr>{% else %}<tr><td colspan="5" class="empty">暂无已绑定身份。请在上方完成绑定。</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>

@@ -1,0 +1,68 @@
+"""Environment configuration; secrets are excluded from repr and HTML."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class WebSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True, hide_input_in_errors=True)
+
+    admin_token: SecretStr | None = Field(default=None, validation_alias="ADMIN_TOKEN")
+    db_url: str = Field(default="sqlite:///data/checkin.db", validation_alias=AliasChoices("DB_URL", "CHECKIN_DATABASE_URL"), repr=False)
+    secret_key_path: Path = Field(default=Path("data/.secret.key"), validation_alias="SECRET_KEY_PATH")
+    instance_lock_path: Path = Field(default=Path("data/.web.lock"), validation_alias="INSTANCE_LOCK_PATH")
+    public_base_url: str | None = Field(default=None, validation_alias="PUBLIC_BASE_URL")
+    background_tasks_enabled: bool = Field(default=True, validation_alias="ENABLE_BACKGROUND_TASKS")
+    sites_json: SecretStr | None = Field(default=None, validation_alias="SITES_JSON")
+    feishu_app_id: str | None = Field(default=None, validation_alias="FEISHU_APP_ID")
+    feishu_app_secret: SecretStr | None = Field(default=None, validation_alias="FEISHU_APP_SECRET")
+    feishu_chat_id: str | None = Field(default=None, validation_alias="FEISHU_CHAT_ID")
+    feishu_open_id: str | None = Field(default=None, validation_alias="FEISHU_OPEN_ID")
+    feishu_webhook_url: SecretStr | None = Field(default=None, validation_alias="FEISHU_WEBHOOK_URL")
+    feishu_webhook_secret: SecretStr | None = Field(default=None, validation_alias="FEISHU_WEBHOOK_SECRET")
+    telegram_bot_token: SecretStr | None = Field(default=None, validation_alias="TELEGRAM_BOT_TOKEN")
+    telegram_chat_id: str | None = Field(default=None, validation_alias="TELEGRAM_CHAT_ID")
+    notify_strategy: str = Field(default="fail_only", validation_alias="NOTIFY_STRATEGY")
+
+    @field_validator("public_base_url")
+    @classmethod
+    def validate_public_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError("PUBLIC_BASE_URL must be an HTTP(S) origin") from None
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"} or (port is not None and not 1 <= port <= 65535):
+            raise ValueError("PUBLIC_BASE_URL must be an HTTP(S) origin")
+        return value.rstrip("/")
+
+    @field_validator("db_url")
+    @classmethod
+    def validate_database(cls, value: str) -> str:
+        # [DECISION] this release uses the already-accepted SQLite/WAL layer.
+        if not value.startswith("sqlite:///"):
+            raise ValueError("DB_URL must be a SQLite URL beginning with sqlite:///")
+        return value
+
+    @field_validator("notify_strategy")
+    @classmethod
+    def validate_strategy(cls, value: str) -> str:
+        if value not in {"always", "fail_only", "on_change"}:
+            raise ValueError("Invalid NOTIFY_STRATEGY")
+        return value
+
+    @model_validator(mode="after")
+    def validate_bot_pairs(self):
+        if bool(self.feishu_app_id) != bool(self.feishu_app_secret and self.feishu_app_secret.get_secret_value()):
+            raise ValueError("FEISHU_APP_ID and FEISHU_APP_SECRET must be configured together")
+        return self
+
+    def configured_token(self) -> str:
+        return self.admin_token.get_secret_value() if self.admin_token else ""

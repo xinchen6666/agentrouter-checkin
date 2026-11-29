@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}账号管理 · 签到管理{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">ACCOUNTS</p><h1>账号管理</h1><p class="muted">手动签到与定时任务共用执行入口。人工暂停需要核查后单独解除。</p></div><div class="actions"><form method="post" action="/accounts/trigger-all" hx-post="/accounts/trigger-all" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="primary" type="submit">全部立即签到</button><span class="htmx-indicator" role="status">正在执行全部签到，请稍候…</span></form><button hx-get="/accounts" hx-target="#account-rows" hx-swap="innerHTML">刷新列表</button></div></div>
+<section class="panel"><div class="table-scroll"><table><thead><tr><th>账号 / 站点</th><th>状态</th><th>计划</th><th>最近结果</th><th>操作</th></tr></thead><tbody id="account-rows">{% include '_account_rows.html' %}</tbody></table></div></section>
+<div id="account-editor">{% if editing %}{% with account=editing %}{% include '_account_editor.html' %}{% endwith %}{% endif %}</div>
+<div id="account-history"></div>
+<section class="panel"><details><summary>添加账号</summary>
+  <form method="post" action="/accounts" hx-post="/accounts" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="find button" data-reset-on-success>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid">
+      <label>账号名称<input name="name" required maxlength="120" autocomplete="off"></label>
+      <label>站点<select name="site_key" required>{% for site in sites %}<option value="{{ site.key }}">{{ site.name }}</option>{% endfor %}</select></label>
+      <label>Cron（站点时区）<input name="cron_expr" value="0 1 * * *" required maxlength="120"></label>
+      <label>随机延迟上限（秒）<input name="jitter_seconds" type="number" value="1800" min="0" max="86400" required></label>
+      <label class="full">账号代理（可选）<input name="proxy_override" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://"><small>账号代理优先于站点代理；留空使用站点代理或直连。认证信息仅写入，不回填。</small></label>
+      <label class="full">备注<textarea name="note" maxlength="2000" rows="2"></textarea></label>
+    </div>
+    {% include '_credential_fields.html' %}
+    <p class="muted">新建账号默认启用定时签到；Cookie 有效期未知，导入后由首次运行验证。</p>
+    <button class="primary" type="submit">加密保存账号</button><span class="htmx-indicator" role="status">正在保存…</span>
+  </form>
+</details></section>
+{% endblock %}

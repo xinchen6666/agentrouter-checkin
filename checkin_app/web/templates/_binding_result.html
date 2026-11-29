@@ -1,0 +1,3 @@
+<p class="notice" role="status">{{ platform }} 用户 {{ user_id }} 已绑定，{{ '已授予管理员控制权限，可触发签到、暂停与恢复。' if is_admin else '现可使用查询命令；可在下方列表授予管理员控制权限。' }}</p>
+{% with bindings_oob=true %}{% include '_bindings_list.html' %}{% endwith %}
+<div id="binding-result" hx-swap-oob="innerHTML"></div>

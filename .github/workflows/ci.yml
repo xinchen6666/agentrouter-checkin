@@ -1,0 +1,51 @@
+name: Offline tests and release checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-python312:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ENABLE_BACKGROUND_TASKS: "false"
+      ADMIN_TOKEN: "ci-offline-fake-token-with-no-real-access"
+      PUBLIC_BASE_URL: "https://checkin.example.com"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install hash-locked dependencies and application
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Offline regression suite
+        run: python -m pytest -q
+      - name: Build and verify clean wheel and sdist
+        run: python scripts/check_release.py
+      - name: Build image with the same runtime lock
+        run: docker build --tag agentrouter-checkin:0.1.0a1 .
+      - name: Temporary container health and offline Node fixture
+        run: python scripts/docker_smoke.py --image agentrouter-checkin:0.1.0a1
+      - name: Build release artifacts
+        run: python -m build --no-isolation
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentrouter-checkin-python312
+          path: |
+            dist/agentrouter_checkin-*.whl
+            dist/agentrouter_checkin-*.tar.gz
