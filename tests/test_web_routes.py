@@ -228,6 +228,41 @@ def test_trigger_and_history_feedback_use_checkin_service_without_secret_leaks(w
     assert web.checkins.get_stats()["total_reward"] == 25
 
 
+def test_history_and_account_row_show_available_balance(web):
+    """余额必须可见：上游已返回 quota 时不能只显示奖励和变动。"""
+    from checkin_app.providers.types import BalanceSnapshot
+
+    identifier = add(web)["id"]
+    web.provider.return_value = CheckinOutcome(
+        CheckinStatus.SUCCESS, "confirmed", verification=VerificationEvidence(reward_confirmed=25),
+        balance_before=BalanceSnapshot(quota=1000.5, used=20.0), balance_after=BalanceSnapshot(quota=1025.5, used=20.0),
+        balance_delta=25.0,
+    )
+    post(web, f"/accounts/{identifier}/trigger")
+
+    history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request": "true"})
+    assert history.status_code == 200
+    assert "可用余额：$1025.50" in history.text
+    assert "已用 $20.00" in history.text
+    assert "本次变动：+25.00" in history.text
+    assert "已确认奖励：$25.00" in history.text
+
+    rows = web.client.get("/accounts", headers={"HX-Request": "true"})
+    assert rows.status_code == 200
+    assert "可用余额：$1025.50" in rows.text and "变动 +25.00" in rows.text
+
+
+def test_history_shows_unconfirmed_balance_without_snapshot(web):
+    """上游未返回余额时必须明确标注未确认，不能伪装成 $0.00。"""
+    identifier = add(web)["id"]
+    post(web, f"/accounts/{identifier}/trigger")
+    history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request": "true"})
+    assert history.status_code == 200
+    assert "可用余额：<span class=\"muted\">未确认</span>" in history.text
+    assert "可用余额：$0.00" not in history.text
+    assert "本次变动" not in history.text
+
+
 @pytest.mark.parametrize("state,feedback", [("already_running", "正在执行中"), ("manual_hold", "需人工处理"), ("disabled", "已暂停"), ("site_disabled", "已停用")])
 def test_trigger_special_results_are_visible(web, state, feedback):
     identifier = add(web)["id"]
