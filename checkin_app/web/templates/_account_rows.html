@@ -1,5 +1,5 @@
 {% if notice %}
-  <tr class="notice">
+  <tr class="notice" data-toast-sync>
     <td colspan="5" role="status">{{ notice }}</td>
   </tr>
 {% endif %}
@@ -7,6 +7,6 @@
   {% include '_account_row.html' %}
 {% else %}
   <tr>
-    <td colspan="5" class="empty">暂无账号。展开下方“添加账号”开始配置。</td>
+    <td colspan="5" class="empty">暂无账号。点击上方“添加账号”或展开表单开始配置。</td>
   </tr>
 {% endfor %}

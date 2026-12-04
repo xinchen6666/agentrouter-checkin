@@ -210,5 +210,5 @@ def test_frontend_browser_smoke(frontend, tmp_path):
                              capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads(result.stdout.strip().splitlines()[-1])
-    assert summary["checks"] >= 25
+    assert summary["checks"] >= 37
     print(result.stdout)
