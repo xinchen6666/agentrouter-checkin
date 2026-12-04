@@ -430,7 +430,7 @@ def test_web_notifications_displays_channel_health_and_unassigned_warning_safely
         engine.dispose()
 
     # Direct template render with delivery_summary verifies unassigned_failed alert and unknown error code sanitization
-    templates = Jinja2Templates(directory=str(Path("checkin_app/web/templates")))
+    templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "checkin_app" / "web" / "templates"))
     templates.env.filters["display_time"] = display_time
     rendered = templates.get_template("_notifications.html").render(
         csrf_token="csrf-placeholder",
