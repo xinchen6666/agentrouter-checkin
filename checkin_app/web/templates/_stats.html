@@ -1,17 +1,134 @@
+{% macro reward_amount(value, known, unknown) -%}
+  {%- if known -%}
+    ${{ '%.2f'|format(value) }}
+    {%- if unknown -%}
+      <small>另有 {{ unknown }} 个账号日金额未确认</small>
+    {%- endif -%}
+  {%- elif unknown -%}
+    金额未确认<small>{{ unknown }} 个账号日</small>
+  {%- else -%}
+    暂无记录
+  {%- endif -%}
+{%- endmacro %}
 <section id="dashboard-stats" hx-get="/" hx-trigger="every 30s" hx-swap="outerHTML" aria-label="签到统计">
+  <p class="muted">今日状态按每个账号的当日最后一次结果统计（含已暂停账号），重跑不叠加；奖励按账号、站点、业务日去重，未知金额不计为零，同日补确认后不再计入未知。今日运行 {{ stats.run_count }} 次 · 账号 {{ stats.total_accounts }} 个 · 今日未运行 {{ stats.not_run }} 个。</p>
   <div class="stats-grid">
-    <article class="stat"><span>今日成功 / 已签</span><strong>{{ stats.success }}</strong></article>
-    <article class="stat"><span>今日失败</span><strong>{{ stats.failed }}</strong></article>
-    <article class="stat"><span>待核验</span><strong>{{ stats.unverified }}</strong></article>
-    <article class="stat"><span>需人工处理</span><strong>{{ stats.manual_required }}</strong></article>
-    <article class="stat"><span>今日确认奖励</span><strong>${{ '%.2f'|format(stats.reward) }}</strong></article>
-    <article class="stat"><span>累计确认奖励</span><strong>${{ '%.2f'|format(stats.total_reward) }}</strong></article>
+    <article class="stat stat-ok">
+      <span>今日成功 / 已签</span>
+      <strong>{{ stats.success }}</strong>
+    </article>
+    <article class="stat {{ 'stat-danger' if stats.failed else '' }}">
+      <span>今日失败</span>
+      <strong>{{ stats.failed }}</strong>
+    </article>
+    <article class="stat {{ 'stat-warn' if stats.unverified else '' }}">
+      <span>待核验</span>
+      <strong>{{ stats.unverified }}</strong>
+    </article>
+    <article class="stat {{ 'stat-warn' if stats.manual_required else '' }}">
+      <span>需人工处理</span>
+      <strong>{{ stats.manual_required }}</strong>
+    </article>
+    <article class="stat stat-ok">
+      <span>今日确认奖励</span>
+      <strong>{{ reward_amount(stats.reward, stats.reward_known, stats.reward_unknown) }}</strong>
+    </article>
+    <article class="stat stat-ok">
+      <span>累计确认奖励</span>
+      <strong>{{ reward_amount(stats.total_reward, stats.total_reward_known, stats.total_reward_unknown) }}</strong>
+    </article>
   </div>
-  <section class="panel"><div class="section-heading"><h2>站点概况</h2><button hx-get="/" hx-target="#dashboard-stats" hx-swap="outerHTML">刷新统计</button></div>
-    <div class="table-scroll"><table><thead><tr><th>站点</th><th>日期 / 时区</th><th>成功</th><th>失败</th><th>待核验 / 人工</th><th>今日奖励</th></tr></thead><tbody>
-    {% for site in stats.sites.values() %}
-      <tr><td>{{ site.site_name }}</td><td>{{ site.date }}<small>{{ site.timezone }}</small></td><td>{{ site.success }}</td><td>{{ site.failed }}</td><td>{{ site.unverified }} / {{ site.manual_required }}</td><td>${{ '%.2f'|format(site.reward) }}</td></tr>
-    {% else %}<tr><td colspan="6" class="empty">暂无站点。</td></tr>{% endfor %}
-    </tbody></table></div>
+  {% if delivery_summary %}
+    <section class="panel" aria-label="通知健康">
+      <div class="section-heading">
+        <h2>通知投递健康 · 近 {{ delivery_summary.window_hours|default(24) }} 小时</h2>
+        <a class="button" href="/notifications">检查通知配置</a>
+      </div>
+      <div class="delivery-pills">
+        <span class="badge ok">成功 {{ delivery_summary.sent }}</span>
+        <span class="badge">策略跳过 {{ delivery_summary.suppressed }}</span>
+        <span class="badge {{ 'warn' if delivery_summary.pending else '' }}">全部待发送 / 重试 {{ delivery_summary.pending }}</span>
+        <span class="badge {{ 'danger' if delivery_summary.failed else '' }}">失败 {{ delivery_summary.failed }}</span>
+      </div>
+      <p class="muted">成功 {{ delivery_summary.sent }} · 策略跳过 {{ delivery_summary.suppressed }} · 全部待发送 / 重试 {{ delivery_summary.pending }} · 失败 {{ delivery_summary.failed }}。</p>
+      {% if delivery_summary.failed or delivery_summary.pending %}
+        <p class="{{ 'error' if delivery_summary.failed else 'muted' }}" role="status">{% if delivery_summary.unassigned_failed %}其中 {{ delivery_summary.unassigned_failed }} 条无可用或已删除渠道。{% endif %}通知异常不表示签到失败，也不会重放签到；请在通知设置检查安全错误码和下一次重试时间。</p>
+      {% endif %}
+    </section>
+  {% endif %}
+  {% if attention_accounts %}
+    <section class="panel" aria-label="需要关注的账号">
+      <div class="section-heading">
+        <h2>需要关注的账号</h2>
+        <a class="button" href="/accounts">全部账号</a>
+      </div>
+      <p class="muted">最多展示 8 个账号，按当前人工暂停或最近异常状态筛选；查看历史和编辑均不会触发签到。</p>
+      <ul class="attention-list">
+        {% for account in attention_accounts %}
+          <li>
+            <div>
+              <strong>{{ account.name }}</strong>
+              ·
+              {{ account.site_name }}
+              ·
+              <span class="badge {{ 'warn' if account.manual_hold else status_tone(account.last_status) }}">{{ '需人工处理' if account.manual_hold else status_label(account.last_status) }}</span>
+            </div>
+            <div class="attention-links">
+              <a class="button" href="/accounts/{{ account.id }}/history">查看历史</a>
+              <a class="button" href="/accounts/{{ account.id }}/edit">更新凭据 / 计划</a>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+  <section class="panel">
+    <div class="section-heading">
+      <h2>站点概况</h2>
+      <button hx-get="/" hx-target="#dashboard-stats" hx-swap="outerHTML">刷新统计</button>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <caption class="sr-only">各站点当日签到状态与已确认奖励</caption>
+        <thead>
+          <tr>
+            <th scope="col">站点</th>
+            <th scope="col">日期 / 时区</th>
+            <th scope="col">成功</th>
+            <th scope="col">失败</th>
+            <th scope="col">待核验 / 人工</th>
+            <th scope="col">今日奖励</th>
+            <th scope="col">累计奖励</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for site in stats.sites.values() %}
+            <tr>
+              <td>
+                <strong>{{ site.site_name }}</strong>
+                <small>{{ site.site_key }}</small>
+              </td>
+              <td class="num">
+                {{ site.date }}
+                <small>{{ site.timezone }}</small>
+              </td>
+              <td class="num">{{ site.success }}</td>
+              <td class="num">{{ site.failed }}</td>
+              <td class="num">
+                {{ site.unverified }}
+                /
+                {{ site.manual_required }}
+              </td>
+              <td class="num">{{ reward_amount(site.reward, site.reward_known, site.reward_unknown) }}</td>
+              <td class="num">{{ reward_amount(site.total_reward, site.total_reward_known, site.total_reward_unknown) }}</td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="7" class="empty">暂无站点。</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </section>
 </section>

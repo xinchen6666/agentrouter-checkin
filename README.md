@@ -20,7 +20,7 @@
 
 > [!IMPORTANT]
 > **版本状态：`v0.1.0a1`（Alpha 开发预览版 · Python 模块名 `checkin_app`）**
-> 本版本已完成 **379 项全离线回归测试**（涵盖协议核验、真实 WAL 并发竞争、`os._exit` 硬崩溃恢复、全新虚拟环境哈希锁打包及只读容器 `seccomp` 沙箱冒烟）。部署上线后的连通性探测与 7 天观察步骤请参阅 **[生产部署与上线验收指南](docs/DEPLOYMENT.md)**。
+> 本版本带有完整离线回归套件（涵盖协议核验、真实 WAL 并发竞争、硬崩溃恢复、Web/Bot 批次及通知配置）。当前源码新增站点本地时间、持久任务进度、SQL 账户日统计、通知健康与保守维护工具；浏览器 WAF 兜底仅预留默认关闭的安全契约。部署后的连通性与 7 天观察仍须按 **[生产部署与上线验收指南](docs/DEPLOYMENT.md)** 实测，离线通过不等于真实账号/强 WAF 已验收。
 
 ---
 
@@ -30,12 +30,13 @@
 
 | 核心能力 | 工程实现亮点 |
 | :--- | :--- |
-| **双站点保守核验协议** | 区分「动作受理」与「流水落账」：无论登录或调用 `sign_in`，一律以站点时区当日 `GET /api/log/self?type=4` 签到流水为准，余额差值仅作参考展示，杜绝误报。 |
-| **写操作零盲目重放** | 登录、退出或签到遇到超时、`5xx`、连接中断时自动进入 `WriteUncertain` 流程——先只读回查当日流水，确认已签即止；未确认则标记 `UNVERIFIED` 并抑制同日自动重试。 |
-| **双层 JSL / acw WAF 求解** | 第一层纯 Python `0ms` 极速计算挑战 Cookie；若候选被拒则自动升级至 **空环境 + `RLIMIT_FSIZE=0` + Linux `seccomp` 内核级禁网** 的独立 Node.js VM 沙箱求解，仅被站点实际接受的 Cookie 才按 `(域名, 代理)` 分桶缓存。 |
-| **全密文保险箱与代理隔离** | 账号密码、Session Cookie、Bot 密钥、**账号级代理（`proxy_override`）与站点级代理（`proxy_url`）** 均由独立 `0600` 密钥文件（Fernet `SecretBox`）认证加密落库；页面与日志全程脱敏。 |
-| **事务级防竞争与崩溃恢复** | `BEGIN IMMEDIATE` + `credential_version` 原子串行化凭据修改与任务抢占；持久化 `claimed / submitted` 执行阶段，遭遇 `SIGKILL`/断电重启后自动收敛为待核验 + 人工暂停（`manual_hold`）。 |
-| **飞书优先 + Telegram 双向控制** | 通知走数据库 `NotificationOutbox` 独立退避投递，通知失败绝不重跑签到；飞书采用**官方长连接**（免公网暴露回调端口），支持一次性 Web 绑定码、管理员授权/撤权与持久消息去重。 |
+| **双站点保守核验协议** | 区分「动作受理」与「流水落账」：按站点本地当日签到流水核验；AnyRouter 使用 `type=4`，AgentRouter 先查 `type=4`，必要时最多回查 3 页、每页 100 条全类型流水，严格核对倒序、站点本地日期和精确每日签到发奖语义。余额变化和登录 `checked_in` 不能单独证明奖励，金额缺失明确未知。 |
+| **写操作零盲目重放** | 登录、退出或签到遇到超时、`5xx`、连接中断时先只读回查流水；未确认则标记 `UNVERIFIED` 并抑制同日自动重试。批次 GET、重启与回复失败都不重新派发签到。 |
+| **受控 WAF 准备** | 纯 Python → 空环境、`RLIMIT_FSIZE=0` 与 Linux `seccomp` 禁网的独立 Node 求解；只缓存站点接受的挑战 Cookie。另有默认禁用的[浏览器接入契约](docs/WAF_FALLBACK.md)，没有安装/启用浏览器或自动解 CAPTCHA。 |
+| **全密文保险箱与代理隔离** | 密码、Session、Bot/通知密钥与含认证的账号/站点/Telegram 代理均由独立 `0600` Fernet 密钥加密；Telegram 不继承账号、站点或全局代理，页面与日志脱敏。 |
+| **事务级防竞争与崩溃恢复** | `BEGIN IMMEDIATE` + `credential_version` / `claim_token` 保护凭据与租约；提交中断按待核验 + 人工暂停收敛，未完成批次不自动续跑。 |
+| **非阻塞批次与清晰统计** | 先受理、后进度；不同站点并发，同站点随机间隔，全局最多 3 个 Runner。时间展示带站点 IANA 时区与 UTC 偏移；今日状态按账户去重，尝试次数与确认奖励单独统计。 |
+| **可配置通知 + 中文 Bot** | Web 管理飞书文本/卡片与 Telegram 通知（默认 `always`，既有策略保留）、单次测试和显式清空。Bot 支持自然中文、立即受理/最终汇总、持久消息去重及 Web 明确批准的免手填 ID 绑定。 |
 
 ---
 
@@ -43,7 +44,7 @@
 
 | 站点 (`site_key`) | 默认主备受信域名 | 推荐认证方式 | 签到与核验链路 |
 | :--- | :--- | :--- | :--- |
-| **AgentRouter** (`agentrouter`) | 主：`https://ps.air-outer.com`<br>备：`https://agentrouter.org` | 邮箱 + 密码 | 若持有旧会话先 `GET /api/user/logout`（`404/405` 单次兼容 `POST`）→ 干净上下文登录 → 零额度偶发延迟单次复读 → 核验当日 `type=4` 流水 |
+| **AgentRouter** (`agentrouter`) | 主：`https://ps.air-outer.com`<br>备：`https://agentrouter.org` | 邮箱 + 密码（默认推荐） | 旧会话先读真实余额/身份 → 退出（`GET`，仅 `404/405` 兼容 `POST`）→ 干净登录 → 今日流水核验；必要时只读分页回查最多 3 页 × 100 条全类型精确签到记录。Cookie/Token 只读模式不会重登发奖 |
 | **AnyRouter** (`anyrouter`) | 主：`https://anyrouter.top` | 导入本站 `session` Cookie<br>（兼容 LinuxDO 授权账号） | 预过 JSL/acw 挑战 → `POST /api/user/sign_in` → 核验当日 `type=4` 流水与 `quota` 奖励 |
 | **自定义 NewAPI** (`SITES_JSON` / Web) | 自定义纯 `https://` 域名 | Session Cookie / 密码 / Token | 按所选协议（`newapi` / `anyrouter` / `agentrouter`）复用完整传输白名单、加密代理与流水核验 |
 
@@ -79,11 +80,11 @@ agentrouter-checkin/
 │   ├── core/                  # 唯一执行入口 CheckinRunner、防洪峰调度器 CheckinScheduler、公开业务门面
 │   ├── notify/                # Outbox 分发器、飞书卡片/Webhook 发送器、Telegram 发送器、脱敏格式化
 │   ├── bot/                   # Web 绑定门禁 BotAdminGate、持久去重 CommandRouter、飞书 WS / TG 轮询服务
-│   └── web/                   # FastAPI 路由、X-Admin-Token + 签名 CSRF、Jinja2 模板与内置 HTMX 2.0.4
+│   └── web/                   # FastAPI 路由、X-Admin-Token + 签名 CSRF、Jinja2 模板与内置 HTMX 2.0.11
 ├── deploy/                    # Nginx HTTPS 反代配置模板 (nginx.conf) 与 SQLite 在线热备工具 (backup.py)
 ├── scripts/                   # 连通性探针 (verify_links.py)、干净包验证 (check_release.py)、容器冒烟 (docker_smoke.py)
 ├── docs/                      # 生产部署手册 (DEPLOYMENT.md)、架构设计 (ARCHITECTURE.md)、版本记录 (RELEASE_NOTES.md)
-├── tests/                     # 379 项全离线单元、协议、WAL 并发、崩溃恢复与 Web 路由回归套件
+├── tests/                     # 全离线单元、协议、WAL 并发、崩溃恢复与 Web/Bot/通知回归套件
 ├── Dockerfile                 # 多阶段构建、哈希锁校验、UID 10001 非特权运行镜像
 └── compose.yaml               # 只读根文件系统、cap_drop ALL、双命名卷隔离编排
 ```
@@ -117,7 +118,7 @@ PY
 
 ```dotenv
 PUBLIC_BASE_URL=https://checkin.example.com
-NOTIFY_STRATEGY=fail_only
+NOTIFY_STRATEGY=always
 ```
 
 ### 第 2 步：构建并启动单实例容器
@@ -177,12 +178,12 @@ sudo nginx -t && sudo systemctl reload nginx
 ### 1. AgentRouter（邮箱 + 密码）
 1. 进入管理台 **账号** 页面 → 展开 **添加账号**。
 2. 站点选择 `AgentRouter`，认证方式选择 **密码**，填写注册邮箱与登录密码。
-3. 设置 Cron（默认 `0 1 * * *`，按站点时区 `Asia/Shanghai` 计算）与随机延迟上限（默认 `1800` 秒），点击 **加密保存账号**。
+3. 在 **定时签到** 中选择每天几点几分（默认 `01:00`，按站点时区 `Asia/Shanghai`），设置随机延迟上限（默认 `30` 分钟，设为 `0` 可关闭），点击 **加密保存账号**。账号列表显示“每天 01:00”和“下次预计”；点击 **修改时间** 可直接调整。复杂计划可切换 **高级 Cron**，已有表达式与秒数保持兼容。避峰和同站排队可能顺延，以实际下次计划为准。
 
 ### 2. AnyRouter（LinuxDO 授权后导入本站 Session）
 1. 在你自己的浏览器打开 `https://anyrouter.top`，点击使用 **LinuxDO** 完成登录授权。
-2. 按 `F12` 打开开发者工具 → **Network（网络）**，刷新页面，选中任意一条发往 `anyrouter.top` 的请求，复制请求头中的 `Cookie` 值，或直接右键 **Copy as cURL**。
-3. 回到管理台 **账号** 页面 → 站点选 `AnyRouter` → 认证方式选 **Session Cookie** → 直接粘贴（支持自动从 cURL 文本提取 Cookie 与 `new-api-user` 用户 ID；**纯文本解析，绝不执行 shell 命令**）。
+2. 按 `F12` 打开开发者工具 → **Network（网络）**，刷新页面，选中发往 `anyrouter.top` 的请求复制 `Cookie` 值或 **Copy as cURL**；也可用浏览器 Cookie 导出器导出本站 JSON。
+3. 回管理台 **账号** 页面 → 站点选 `AnyRouter` → 推荐认证自动为 **Session Cookie** → 粘贴 Cookie / cURL / Cookie JSON。JSON 支持数组、`cookies` 包装对象与字符串键值映射；保留 domain/path/secure/hostOnly/到期属性，拒绝第三方和歧义重复数据。cURL 可提取 Cookie 与 `new-api-user`；**纯数据解析，绝不执行命令、脚本或导入 localStorage**。
 
 > [!WARNING]
 > 请务必复制发往 **`anyrouter.top` 本站** 的请求 Cookie，**切勿粘贴 `linux.do` 或 `github.com` 域名的第三方登录 Cookie**。当上游 Session 过期返回 `401/403` 时，账号会自动转入 `人工暂停（manual_hold）` 并推送告警，在网页更新凭据后点击 **解除人工暂停** 即可恢复。
@@ -191,6 +192,12 @@ sudo nginx -t && sudo systemctl reload nginx
 - **优先级**：`账号独立代理 (proxy_override)` ＞ `站点默认代理 (proxy_url)` ＞ `服务器直连`。
 - **支持协议**：`http://`、`https://`、`socks5://`、`socks5h://`（含用户名密码的完整 URL 由 `SecretBox` 密文存储，界面仅显示无密码主机名）。
 - **站点级调整**：进入 **站点** 页面，点击 `agentrouter` 或 `anyrouter` 行右侧的 **“配置代理 / 退出 / 启停”**，即可在不改动内置受信域名的前提下统一配置站点代理、切换 `GET / POST` 退出方法或停用整站。
+- **自定义站点**：行内可编辑实际已保存的主备域、时区、协议与退出方法；未展示的高级协议字段保持原值，代理始终只写。内置站点不能改主备域或删除；自定义站点有关联账号、历史记录或活跃任务时拒绝删除，保留历史归日与核验证据，需要停用时使用启停控制。
+- **活跃目标保护**：排队/执行中的批次目标不能删除或更换凭据、auth、站点关联/地址、协议与代理；须等任务完成或完成中断恢复。普通账号/站点暂停仍可阻止尚未开始的请求，不会撤回已提交动作。
+
+### 4. 手动任务与历史核查
+- 单账号与批量签到均先持久受理并返回进度；请求 ID 去重，响应不明时先查询已有任务，不连续新建提交。暂停、停站、人工暂停、已在运行和已签到分别显示真实结果，不把跳过当成功。
+- 账号历史提供只读状态筛选及分页（每页最多 100 条），保留逐次核验证据和请求 Trace；账号列表仅返回最新运行摘要。概览提供最多 8 个异常账号的历史/编辑入口。
 
 ---
 
@@ -198,22 +205,34 @@ sudo nginx -t && sudo systemctl reload nginx
 
 在 `.env` 中配置飞书自建应用（`FEISHU_APP_ID` + `FEISHU_APP_SECRET`，开启机器人与**长连接接收 `im.message.receive_v1` 事件**）或 `TELEGRAM_BOT_TOKEN` 后重启容器。
 
-### 安全绑定流程（零聊天泄密面）
-1. 打开管理台 **Bot 绑定** 页面，填写你的飞书 `open_id` 或 Telegram `user_id`，生成 **10 分钟一次性绑定码**。
-2. 在同一管理页面的核销栏填入该绑定码与目标群/私聊 `chat_id`（勾选“授予管理员控制权限”可开启写操作）。
-3. 未绑定或已停用的身份发送任何消息均**完全静默忽略**。
+### 安全绑定流程（无需手填 ID，默认只读）
+1. 在管理台 **Bot 绑定** 页面选择平台，生成 **10 分钟一次性身份发现码**。
+2. 在本人的预期私聊/群发送 `绑定 <发现码>`；飞书群可 @机器人。此时只静默记录候选身份，不回复、不授予权限。
+3. 回 Web 刷新候选列表，核对平台用户与会话后明确批准；默认只读，需要聊天签到/暂停/恢复时另选管理员。旧手填 ID 与绑定码核销保留为高级入口。
+4. 未绑定、已停用或错误会话发送普通消息均**完全静默忽略**；凭据录入与替换只在 Web 完成。
 
 ### 支持指令一览
 
+中文无需斜杠；原斜杠命令继续兼容，飞书 @/富文本和 Telegram `/status@BotName` 后缀也可识别。
+
 | 指令（中英文等价） | 所需权限 | 功能说明 |
 | :--- | :---: | :--- |
-| `/状态` · `/status` | 已绑定用户 | 查看所有账号启用状态、今日签到结果、上次成功日期与下次计划时间 |
-| `/余额` · `/balance` | 已绑定用户 | 查看各账号最新核验余额、最近一次奖励额度与余额变动 |
-| `/统计` · `/stats` | 已绑定用户 | 按站点汇总今日成功数、待核验数、失败数、人工暂停数与确认总奖励 |
-| `/签到 [站点或账号ID]` · `/checkin` | **管理员** | 立即触发全部可用账号、指定站点（如 `/签到 agentrouter`）或单个账号 ID 签到 |
-| `/暂停 <账号ID>` · `/pause <ID>` | **管理员** | 暂停指定账号的定时自动签到 |
-| `/恢复 <账号ID>` · `/resume <ID>` | **管理员** | 恢复指定账号的定时自动签到（若处于 `manual_hold` 仍需在网页核查后显式解除） |
-| `/帮助` · `/help` | 已绑定用户 | 查看当前身份可用命令提示 |
+| `状态 [站点或账号ID]` · `/status` | 已绑定用户 | 查看账号启用状态、今日签到结果、上次成功日期与下次计划时间；站点使用精确 key 或唯一名称 |
+| `余额 [站点或账号ID]` · `/balance` | 已绑定用户 | 查看最新核验余额、确认奖励与余额池变化；未知金额不显示为零，长列表保留合计并提示截断 |
+| `统计` · `/stats` | 已绑定用户 | 查看账户日最新状态数、执行次数、未运行数和确认奖励 |
+| `签到 [站点或账号ID]` · `/checkin` | **管理员** | 先返回受理、后台完成后汇总；跨站点并发、同站点按间隔排队，期间可查询状态 |
+| `暂停 <账号ID>` · `/pause <ID>` | **管理员** | 暂停自动签到，并阻止尚未调用 provider 的排队项 |
+| `恢复 <账号ID>` · `/resume <ID>` | **管理员** | 恢复定时签到；`manual_hold` 仍需 Web 核查后显式解除 |
+| `帮助` · `/help` | 已绑定用户 | 查看当前身份可用命令 |
+
+最终回复前复核身份/会话/权限。回复等待器重启可能丢失，但业务不会重放；Web 批次与历史仍可查询。
+
+### 通知设置与独立 Telegram 出口
+- Web **通知设置** 支持飞书文本/卡片、Telegram 渠道，增删启停、策略选择、只写密钥和单次测试。新渠道默认 `always`，既有策略保留；秘钥空白保留，清空需显式选择，并发编辑受 revision 检查保护。
+- 测试发送仅一次，不签到、不自动重试。结果未确认时先查目标会话，勿连续点击测试。
+- `TELEGRAM_PROXY_URL` 单独控制轮询与环境通知出口；Web 单个 Telegram 通知可另设代理。两者都不继承账号/站点或 `HTTP_PROXY` 等全局代理，通知设置不改变 Bot 登录身份。
+- 概览与渠道页显示近 24 小时成功/失败、策略跳过、最近安全错误码与下次重试；待重试数量包含全部在途通知，不受 24 小时窗口限制。这里只读取投递元数据，不展示消息负载或密钥，通知重试不会重新签到。
+- 环境种子由不可变渠道 ID 识别：Web 保存后配置权威，重命名不双推、删除不在重启后复活；重新需要时在 Web 新建渠道。
 
 ---
 
@@ -227,11 +246,12 @@ sudo nginx -t && sudo systemctl reload nginx
 | `SECRET_KEY_PATH` | 否 | `/app/.secrets/credential.key` | Fernet 主密钥文件路径（权限必须为 `0600`，**务必与数据库分开异地备份**） |
 | `INSTANCE_LOCK_PATH` | 否 | `/app/data/.web.lock` | 单实例排他 `flock` 锁文件路径 |
 | `ENABLE_BACKGROUND_TASKS` | 否 | `true` | 是否启动调度器、Outbox 分发器与 Bot 连接（离线探针/测试时置 `false`） |
-| `NOTIFY_STRATEGY` | 否 | `fail_only` | 通知推送策略：`fail_only`（仅异常/待核验告警）、`on_change`、`always` |
+| `NOTIFY_STRATEGY` | 否 | `always` | 新环境渠道默认每次推送；支持 `fail_only` / `on_change`。未显式配置时保留既有渠道策略，Web 管理后配置权威 |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 否 | 空 | 飞书自建应用凭证（长连接收指令 + 应用卡片通知，须成对配置） |
 | `FEISHU_CHAT_ID` / `FEISHU_OPEN_ID` | 否 | 空 | 飞书应用主动通知接收群 `chat_id`（优先）或个人 `open_id` |
 | `FEISHU_WEBHOOK_URL` / `FEISHU_WEBHOOK_SECRET` | 否 | 空 | 飞书群自定义机器人 Webhook 地址及可选签名密钥 |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | 否 | 空 | Telegram Bot Token（长轮询收指令 + 主动通知）及通知目标 `chat_id` |
+| `TELEGRAM_PROXY_URL` | 否 | 空（直连） | Telegram Bot 轮询与环境通知的独立代理；Web 通知渠道可单独配置，均不继承账号、站点或全局代理 |
 | `SITES_JSON` | 否 | `[]` | 自定义 NewAPI 站点种子 JSON 数组（不可覆盖内置 `agentrouter` / `anyrouter`） |
 
 ---
@@ -245,6 +265,12 @@ sudo nginx -t && sudo systemctl reload nginx
   docker cp "$(docker compose ps -q checkin):/app/data/backups/$snapshot" "./$snapshot"
   chmod 600 "./$snapshot"
   ```
+- **只读一体体检（部署/升级后建议执行）**：
+  ```bash
+  docker compose exec -T checkin python -m checkin_app doctor          # 人读结论
+  docker compose exec -T checkin python -m checkin_app doctor --json   # 单行 JSON，可接监控
+  ```
+  体检固定只读：**不登录、不写库、不触发签到**。它核对 `.env` 可解析性、`ADMIN_TOKEN` / `PUBLIC_BASE_URL`、SQLite 完整性、schema 版本、Fernet 主密钥权限，并在数据库已有账号时抽样解密确认**密钥与数据库配对**；站点侧只用公开 `GET /api/status`，把"连不上"拆成**网络不可达 / TLS / 超时 / 403 出口风控 / WAF 挑战（可自动求解或需人工）/ 上游 5xx**，同时比对站点实际 `quota_per_unit` 与本地配置，提前发现余额换算漂移。退出码 `0=正常、1=告警、2=需处理`；离线环境可加 `--skip-network`，只查本地配置与密钥。
 - **上线前零凭据公共连通性探针**：
   ```bash
   docker compose exec -T checkin python /app/scripts/verify_links.py --public-only
@@ -254,13 +280,15 @@ sudo nginx -t && sudo systemctl reload nginx
   python3.12 -m venv .venv
   .venv/bin/pip install --require-hashes --only-binary=:all: -r requirements-dev.lock
   .venv/bin/pip install --no-deps --no-build-isolation -e .
-  .venv/bin/pytest -q                           # 运行全部 379 项离线回归测试
+  .venv/bin/pytest -q                           # 运行当前完整离线回归套件；最新实测见发布说明
   .venv/bin/python scripts/check_release.py     # 全新虚拟环境检验 wheel + sdist 构建与安装
   ```
 
 ### 📚 文档导航
 - **[生产部署与上线验收指南 (`docs/DEPLOYMENT.md`)](docs/DEPLOYMENT.md)**：Nginx 双层鉴权、探针诊断、备份恢复、版本迁移与 7 天验收核对表
 - **[技术架构说明 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：分层职责、五态签到状态机、`F01–F07` 并发与崩溃恢复机制解析
+- **[飞书与 Telegram 机器人配置教程](docs/BOT_SETUP.md)**：当前部署的通知推送、聊天指令、发现码绑定、群聊与常见问题
+- **[数据库保守维护指南](docs/MAINTENANCE.md)**：只读预览、经备份确认的有界 Trace/临时记录清理、永久去重账本保留及 WAL/PASSIVE 边界
 - **[版本发布说明 (`docs/RELEASE_NOTES.md`)](docs/RELEASE_NOTES.md)** & **[变更日志 (`CHANGELOG.md`)](CHANGELOG.md)**
 - **[安全策略与威胁边界 (`SECURITY.md`)](SECURITY.md)**
 

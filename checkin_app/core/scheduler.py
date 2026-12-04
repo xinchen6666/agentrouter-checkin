@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from croniter import croniter
 from sqlmodel import Session, select
 
+from checkin_app.core.errors import SafeUserError
 from checkin_app.infra.db import session_factory as default_session_factory
 from checkin_app.infra.models import AccountModel, RunLogModel, SiteModel
 from checkin_app.providers.types import CheckinOutcome, CheckinStatus, SiteSpec
@@ -68,7 +69,7 @@ def avoid_peak(value: datetime) -> datetime:
 def validate_cron(expression: str) -> None:
     """[DECISION] accept standard five-field cron only, including DST-aware croniter."""
     if not isinstance(expression, str) or len(expression.split()) != 5 or not croniter.is_valid(expression):
-        raise ValueError("Invalid five-field cron expression")
+        raise SafeUserError("invalid_cron", "Invalid five-field cron expression")
 
 
 def next_run_time(

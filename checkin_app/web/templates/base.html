@@ -6,25 +6,55 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"timeout":240000}'>
   <title>{% block title %}签到管理{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='app.css').path }}">
-  <script src="{{ url_for('static', path='htmx.min.js').path }}" defer></script>
-  <script src="{{ url_for('static', path='app.js').path }}" defer></script>
+  <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+  {# Apply a saved theme before rendering. An external script keeps the CSP strict. #}
+  <script src="{{ static_url('theme.js') }}"></script>
+  <link rel="stylesheet" href="{{ static_url('app.css') }}">
+  <link rel="stylesheet" href="{{ static_url('schedules.css') }}">
+  <script src="{{ static_url('htmx.min.js') }}" defer></script>
+  <script src="{{ static_url('app.js') }}" defer></script>
+  <script src="{{ static_url('schedules.js') }}" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
   <header class="topbar">
-    <a class="brand" href="/">签到管理</a>
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">✓</span>
+      <span>签到管理</span>
+    </a>
     <nav aria-label="主导航">
       <a href="/" {% if active == '/' %}aria-current="page"{% endif %}>概览</a>
       <a href="/accounts" {% if active.startswith('/accounts') %}aria-current="page"{% endif %}>账号</a>
-      <a href="/sites" {% if active == '/sites' %}aria-current="page"{% endif %}>站点</a>
+      <a href="/sites" {% if active.startswith('/sites') %}aria-current="page"{% endif %}>站点</a>
+      <a href="/notifications" {% if active.startswith('/notifications') %}aria-current="page"{% endif %}>通知设置</a>
       <a href="/binding" {% if active.startswith('/binding') %}aria-current="page"{% endif %}>Bot 绑定</a>
     </nav>
-    <span class="private-label">私人管理面板</span>
+    <div class="topbar-tools">
+      <span class="private-label">私人控制台 · 密文隔离</span>
+      <label class="theme-control" data-theme-control hidden>
+        <span class="sr-only">页面配色</span>
+        <select data-theme-picker aria-label="页面配色">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色模式</option>
+          <option value="dark">深色模式</option>
+        </select>
+      </label>
+    </div>
   </header>
-  <main id="main">
+  <main id="main" tabindex="-1">
     <div id="flash" role="status" aria-live="polite"></div>
     {% block content %}{% endblock %}
   </main>
-  <footer>凭据加密保存 · 时间按站点时区解释 · 单实例调度</footer>
+  <footer>凭据加密保存 · 时间按站点时区解释 · 单实例保守核验调度</footer>
+  <dialog id="action-confirmation" class="confirm-dialog"
+          aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
+    <h2 id="confirmation-title">确认本次操作</h2>
+    <p class="confirm-subject" data-confirm-subject-output hidden></p>
+    <p id="confirmation-message"></p>
+    <div class="form-actions">
+      <button type="button" data-confirm-cancel autofocus>取消</button>
+      <button type="button" class="confirm-action" data-confirm-accept>确认操作</button>
+    </div>
+  </dialog>
 </body>
 </html>

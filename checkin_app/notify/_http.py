@@ -33,10 +33,20 @@ class DeliveryError(RuntimeError):
 class JsonSender:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None,
                  client: httpx.AsyncClient | None = None,
+                 proxy: str | None = None,
                  sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
                  retry_delays: tuple[float, ...] = (1, 2, 4)) -> None:
+        if client is not None and proxy is not None:
+            raise DeliveryError("注入通知客户端时不能另设代理")
         self._owns_client = client is None
-        self.client = client or httpx.AsyncClient(transport=transport, timeout=10, follow_redirects=False)
+        try:
+            self.client = client or httpx.AsyncClient(
+                transport=transport, timeout=10, follow_redirects=False,
+                trust_env=False, proxy=proxy,
+            )
+        except (ValueError, ImportError):
+            # Proxy authentication and endpoint details must never enter errors.
+            raise DeliveryError("通知代理配置无效或不可用") from None
         self.sleep = sleep
         self.retry_delays = retry_delays
 

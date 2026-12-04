@@ -7,6 +7,7 @@ execution methods await the injected runner; no facade calls a provider itself.
 from __future__ import annotations
 
 import ipaddress
+import math
 import random
 import re
 import unicodedata
@@ -17,14 +18,16 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func
+from sqlalchemy import delete
 from sqlmodel import Session, select
 
-from checkin_app.core.scheduler import as_utc, get_account_site, next_run_time, site_day_bounds, site_today, validate_cron
+from checkin_app.core.errors import SafeUserError
+from checkin_app.core.queries import aggregate_stats, latest_public_runs, public_accounts
+from checkin_app.core.scheduler import as_utc, get_account_site, next_run_time, site_today, validate_cron
 from checkin_app.infra.db import begin_immediate, session_factory as default_session_factory
 from checkin_app.infra.models import AccountModel, NotificationOutboxModel, RunLogModel, SiteModel
 from checkin_app.infra.secrets import SecretBox
-from checkin_app.providers.session_codec import redact_url
+from checkin_app.providers.session_codec import redact_url, validate_cookie_scopes
 from checkin_app.providers.types import BUILTIN_SITES, CheckinOutcome, CheckinStatus, CredentialBundle, SiteSpec
 
 _ACCOUNT_FIELDS = frozenset({"site_id", "site_key", "name", "auth_type", "enabled", "cron_expr", "jitter_seconds", "proxy_override", "note"})
@@ -58,19 +61,31 @@ def validate_proxy_url(value: str | None) -> str | None:
                 raise ValueError
         return value
     except (ValueError, UnicodeError):
-        raise ValueError("Invalid proxy URL") from None
+        raise SafeUserError("invalid_proxy", "Invalid proxy URL") from None
 
 
-def _run_summary(run: RunLogModel | None) -> dict[str, Any] | None:
+def _run_summary(run: RunLogModel | None, timezone: str = "Asia/Shanghai") -> dict[str, Any] | None:
     if run is None:
         return None
+    # An explicit zero is known; the DB's default zero without evidence is not.
+    # Older positive persisted rewards predate the evidence field and remain valid.
+    evidence = run.evidence if isinstance(run.evidence, Mapping) else {}
+    confirmed = evidence.get("reward_confirmed")
+    try:
+        confirmed_valid = type(confirmed) in (int, float) and math.isfinite(confirmed) and confirmed >= 0
+        legacy_positive = ("reward_confirmed" not in evidence and type(run.reward) in (int, float)
+                           and math.isfinite(run.reward) and run.reward > 0)
+    except (OverflowError, TypeError, ValueError):
+        confirmed_valid = legacy_positive = False
+    reward_known = (run.reward_known if isinstance(getattr(run, "reward_known", None), bool)
+                    else run.status in {"success", "already"} and (confirmed_valid or legacy_positive))
     # D-07: runner-persisted public data only; never load account.secret_cipher.
     return {
-        "id": run.id, "account_id": run.account_id, "site_key": run.site_key,
+        "id": run.id, "account_id": run.account_id, "site_key": run.site_key, "timezone": timezone,
         "status": run.status, "message": run.message, "trigger": run.trigger,
         "business_date": run.business_date, "provider_started_at": run.provider_started_at,
         "domain_used": run.domain_used, "balance_before": run.balance_before, "balance_after": run.balance_after,
-        "reward": run.reward, "balance_delta": run.balance_delta, "usage": run.usage,
+        "reward": run.reward, "reward_known": reward_known, "balance_delta": run.balance_delta, "usage": run.usage,
         "evidence": run.evidence, "traces": run.traces,
         "started_at": as_utc(run.started_at), "finished_at": as_utc(run.finished_at) if run.finished_at else None,
     }
@@ -78,7 +93,7 @@ def _run_summary(run: RunLogModel | None) -> dict[str, Any] | None:
 
 def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | None = None) -> dict[str, Any]:
     result = {
-        "id": account.id, "site_id": site.id, "site_key": site.key, "site_name": site.name,
+        "id": account.id, "site_id": site.id, "site_key": site.key, "site_name": site.name, "site_kind": site.kind,
         "name": account.name, "auth_type": account.auth_type, "enabled": account.enabled,
         "cron_expr": account.cron_expr, "jitter_seconds": account.jitter_seconds, "timezone": site.timezone,
         "next_run_at": as_utc(account.next_run_at) if account.next_run_at else None,
@@ -87,7 +102,7 @@ def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | 
         "manual_hold": account.manual_hold, "consecutive_failures": account.consecutive_failures,
         "note": account.note, "has_credentials": bool(account.secret_cipher),
         "session_created_at": account.session_created_at,
-        "latest_run": _run_summary(latest),
+        "latest_run": _run_summary(latest, site.timezone),
     }
     # D-07: a proxy URL may contain a password; the public facade masks userinfo.
     result["proxy_override"] = redact_url(account.proxy_override) if account.proxy_override else None
@@ -96,9 +111,25 @@ def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | 
 
 def _site_view(site: SiteModel) -> dict[str, Any]:
     values = asdict(site.to_spec())
-    values.update(id=site.id, enabled=site.enabled, is_builtin=site.key in BUILTIN_SITES)
+    values.update(id=site.id, enabled=site.enabled, is_builtin=site.key in BUILTIN_SITES,
+                  recommended_auth_type="password" if site.kind == "agentrouter" else "session",
+                  auth_hint="邮箱密码重登才触发签到；Cookie/Token 仅作只读核验。" if site.kind == "agentrouter" else "推荐导入本站 Session；密码与访问令牌需站点支持。")
     values["proxy_url"] = redact_url(site.proxy_url) if site.proxy_url else None
     return values
+
+
+def _assert_idle_claim(account: AccountModel, now: datetime) -> None:
+    """Fence live or uncertain owners inside an identity/config write lock."""
+    if not account.claim_token:
+        return
+    if account.running_until is None or as_utc(account.running_until) > as_utc(now):
+        raise SafeUserError("account_busy", "Account is currently running")
+    if account.execution_phase == "submitted":
+        raise SafeUserError("execution_recovery_required", "Interrupted execution requires recovery before identity changes")
+    # Invalidate an expired, never-submitted owner in the same transaction. Its
+    # heartbeat/submission/persistence token checks cannot write through this.
+    account.claim_token = account.claimed_at = account.running_until = None
+    account.execution_phase = None
 
 
 class AccountService:
@@ -125,18 +156,21 @@ class AccountService:
             raise LookupError("Account not found")
         return account
 
-    def _assert_idle(self, account: AccountModel) -> None:
-        # [DECISION] replacing/deleting a running identity is refused so a stale
-        # provider cannot roll its session into a newly bound credential bundle.
-        if account.claim_token:
-            if account.running_until is None or as_utc(account.running_until) > as_utc(self.clock()):
-                raise ValueError("Account is currently running")
-            # Expired owners are invalidated in this same transaction before a
-            # new identity is written, so they cannot renew and overwrite it.
-            if account.execution_phase == "submitted":
-                raise ValueError("Interrupted execution requires recovery before identity changes")
-            account.claim_token = account.claimed_at = account.running_until = None
-            account.execution_phase = None
+    def _assert_idle(self, account: AccountModel, session: Session) -> None:
+        # This check runs under the same BEGIN IMMEDIATE as delete/rebinding.
+        # SQLite may reuse a deleted integer ID. An accepted queued target must
+        # never silently execute a newly created identity or replacement bundle.
+        from checkin_app.infra.batches import BatchItemModel, BatchRunModel
+        active_item = session.exec(select(BatchItemModel.id).join(BatchRunModel).where(
+            BatchItemModel.account_id == account.id,
+            BatchItemModel.status.in_(("queued", "running")),
+            BatchRunModel.status.in_(("queued", "running")),
+        ).limit(1)).first()
+        if active_item is not None:
+            raise SafeUserError("account_batch_active", "Account belongs to an active batch")
+        # Replacing a running identity is refused; expired claims are invalidated
+        # here so a stale provider cannot roll a session into a replacement bundle.
+        _assert_idle_claim(account, self.clock())
 
     def _credentials(self, value: Any, auth_type: str) -> dict[str, Any]:
         if is_dataclass(value):
@@ -168,6 +202,13 @@ class AccountService:
         return payload
 
     @staticmethod
+    def _check_cookie_scopes(payload: dict, site: SiteModel) -> None:
+        try:
+            validate_cookie_scopes(payload.get("cookies", {}), payload.get("cookie_attributes", {}), site.to_spec().trusted_origins)
+        except (ValueError, TypeError):
+            raise SafeUserError("invalid_cookie_scope", "Invalid cookie scope") from None
+
+    @staticmethod
     def _validate(values: dict[str, Any]) -> None:
         if set(values) - _ACCOUNT_FIELDS:
             raise ValueError("Unknown account fields")
@@ -186,29 +227,47 @@ class AccountService:
         if "proxy_override" in values:
             values["proxy_override"] = validate_proxy_url(values["proxy_override"])
 
+    def _public_views(self, session: Session, account_id: int | None = None, site_key: str | None = None,
+                      *, attention_limit: int | None = None) -> list[dict[str, Any]]:
+        accounts = public_accounts(session, account_id, attention_limit=attention_limit)
+        sites = session.exec(select(SiteModel)).all()
+        by_id, by_key = {site.id: site for site in sites}, {site.key: site for site in sites}
+        targets = []
+        for account in accounts:
+            site = by_id.get(account.site_id) or by_key.get(account.site_key)
+            if site is None:
+                raise LookupError("Account site not found")
+            if site_key is None or site.key == site_key:
+                targets.append((account, site))
+        latest = latest_public_runs(session, [account.id for account, _ in targets])
+        result = []
+        for account, site in targets:
+            run = latest.get(account.id)
+            view = _account_view(account, site, run)
+            if run is not None and run.site_key != site.key:
+                historical_site = by_key.get(run.site_key)
+                view["latest_run"]["timezone"] = historical_site.timezone if historical_site else "UTC"
+            result.append(view)
+        return result
+
     def list_accounts(self, site_key: str | None = None) -> list[dict[str, Any]]:
         with self.session_factory() as session:
-            accounts = session.exec(select(AccountModel).order_by(AccountModel.id)).all()
-            result = []
-            for account in accounts:
-                site = get_account_site(session, account)
-                if site_key is not None and site.key != site_key:
-                    continue
-                latest = session.exec(
-                    select(RunLogModel).where(RunLogModel.account_id == account.id)
-                    .order_by(RunLogModel.started_at.desc(), RunLogModel.id.desc()).limit(1)
-                ).first()
-                result.append(_account_view(account, site, latest))
-            return result
+            return self._public_views(session, site_key=site_key)
+
+    def list_attention_accounts(self, limit: int = 8) -> list[dict[str, Any]]:
+        """Bounded operational shortcuts; latest_run is a public summary only."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid account attention limit")
+        with self.session_factory() as session:
+            return self._public_views(session, attention_limit=limit)
 
     def get_account(self, account_id: int) -> dict[str, Any]:
+        """Return metadata/latest summary; use history for full evidence/traces."""
         with self.session_factory() as session:
-            account = self._get(session, account_id)
-            latest = session.exec(
-                select(RunLogModel).where(RunLogModel.account_id == account_id)
-                .order_by(RunLogModel.started_at.desc(), RunLogModel.id.desc()).limit(1)
-            ).first()
-            return _account_view(account, get_account_site(session, account), latest)
+            views = self._public_views(session, account_id=account_id)
+            if not views:
+                raise LookupError("Account not found")
+            return views[0]
 
     def create_account(self, data: Mapping[str, Any] | None = None, *, credentials: Any = None, **fields: Any) -> dict[str, Any]:
         values = {**dict(data or {}), **fields}
@@ -228,10 +287,11 @@ class AccountService:
         try:
             cipher = self.secret_box.encrypt(payload)
         except Exception:
-            raise ValueError("Unable to encrypt credentials") from None
+            raise SafeUserError("credentials_encryption_failed", "Unable to encrypt credentials") from None
         with self.session_factory() as session:
             account = AccountModel(**values, secret_cipher=cipher, created_at=now, updated_at=now)
             site = get_account_site(session, account)
+            self._check_cookie_scopes(payload, site)
             account.site_id, account.site_key = site.id, site.key
             account.next_run_at = next_run_time(account, site.to_spec(), now, rng=self.rng)
             session.add(account)
@@ -248,19 +308,19 @@ class AccountService:
             account = self._get(session, account_id)
             sensitive = credential_value is not None or bool({"site_id", "site_key", "auth_type", "proxy_override"} & values.keys())
             if sensitive:
-                self._assert_idle(account)
+                self._assert_idle(account, session)
             old_site = get_account_site(session, account)
             old_raw = None
             if (credential_value is not None and "proxy_override" not in values) or (credential_value is None and "proxy_override" in values):
                 try:
                     old_raw = self.secret_box.decrypt(account.secret_cipher)
                 except Exception:
-                    raise ValueError("Unable to read existing credentials") from None
+                    raise SafeUserError("credentials_unreadable", "Unable to read existing credentials") from None
             proxy_supplied = "proxy_override" in values
             new_proxy = values.pop("proxy_override", None)
             if "auth_type" in values and values["auth_type"] != account.auth_type and credential_value is None:
                 # [DECISION] changing authentication mode requires its new bundle.
-                raise ValueError("New authentication credentials are required")
+                raise SafeUserError("credentials_required", "New authentication credentials are required")
             if "site_key" in values and "site_id" not in values:
                 account.site_id = None
             for key, value in values.items():
@@ -271,27 +331,30 @@ class AccountService:
                 # [DECISION] changing sites must bind fresh credentials, not send
                 # the old site's secret to a new trusted-origin configuration.
                 if credential_value is None:
-                    raise ValueError("New site credentials are required")
+                    raise SafeUserError("credentials_required", "New site credentials are required")
                 account.last_success_date = None
                 account.last_status = None
                 account.last_run_at = None
+            payload = None
             if credential_value is not None:
                 payload = self._credentials(credential_value, account.auth_type)
-                # Connection settings survive an unrelated credential replacement.
+                self._check_cookie_scopes(payload, site)
+                # Connection settings survive unrelated credential replacement.
                 if not proxy_supplied:
                     payload["proxy_override"] = (old_raw or {}).get("proxy_override", account.proxy_override)
-                try:
-                    account.secret_cipher = self.secret_box.encrypt(payload)
-                except Exception:
-                    raise ValueError("Unable to encrypt credentials") from None
                 account.auth_type = payload["auth_type"]
                 account.session_created_at = None
                 account.api_user = payload.get("api_user")
             if proxy_supplied:
-                payload = self.secret_box.decrypt(account.secret_cipher)
+                # Reuse the already decoded/new payload, encrypt only once.
+                payload = payload if payload is not None else dict(old_raw or {})
                 payload["proxy_override"] = new_proxy
-                account.secret_cipher = self.secret_box.encrypt(payload)
                 account.proxy_override = redact_url(new_proxy) if new_proxy else None
+            if payload is not None:
+                try:
+                    account.secret_cipher = self.secret_box.encrypt(payload)
+                except Exception:
+                    raise SafeUserError("credentials_encryption_failed", "Unable to encrypt credentials") from None
             if sensitive:
                 account.credential_version += 1
             if {"cron_expr", "jitter_seconds", "site_id", "site_key"} & values.keys():
@@ -310,7 +373,7 @@ class AccountService:
         with self.session_factory() as session:
             begin_immediate(session)
             account = self._get(session, account_id)
-            self._assert_idle(account)
+            self._assert_idle(account, session)
             account.manual_hold = False
             account.consecutive_failures = 0
             site = get_account_site(session, account)
@@ -331,7 +394,7 @@ class AccountService:
         with self.session_factory() as session:
             begin_immediate(session)
             account = self._get(session, account_id)
-            self._assert_idle(account)
+            self._assert_idle(account, session)
             run_ids = select(RunLogModel.id).where(RunLogModel.account_id == account_id)
             session.exec(delete(NotificationOutboxModel).where(NotificationOutboxModel.run_id.in_(run_ids)))
             session.exec(delete(RunLogModel).where(RunLogModel.account_id == account_id))
@@ -348,56 +411,71 @@ class CheckinService:
         self.session_factory = session_factory
         self.runner = runner
         self.clock = clock or (lambda: datetime.now(UTC))
+        from checkin_app.core.batches import BatchManager
+        self._batches = BatchManager(session_factory, runner, clock=self.clock)
 
     async def trigger_checkin(self, account_id: int, trigger: str = "manual") -> CheckinOutcome | str:
         return await self.runner.execute(account_id, trigger)
 
-    async def trigger_all(self, site_key: str | None = None, trigger: str = "manual") -> list[dict[str, Any]]:
-        """D-12: await accounts one at a time; runner owns the optional site gap."""
-        with self.session_factory() as session:
-            accounts = session.exec(select(AccountModel).where(AccountModel.enabled == True, AccountModel.manual_hold == False).order_by(AccountModel.id)).all()  # noqa: E712
-            ids = []
-            for account in accounts:
-                site = get_account_site(session, account)
-                if site.enabled and (site_key is None or site.key == site_key):
-                    ids.append(account.id)
-        results = []
-        for account_id in ids:
-            result = await self.trigger_checkin(account_id, trigger)
-            results.append({"account_id": account_id, "status": result.status.value if isinstance(result, CheckinOutcome) else result, "message": result.message if isinstance(result, CheckinOutcome) else result})
-        return results
+    async def submit_batch(self, site_key: str | None = None, trigger: str = "manual", account_id: int | None = None, request_id: str | None = None) -> dict[str, Any]:
+        """Persist acceptance, then execute on owned tasks independent of callers."""
+        return await self._batches.submit(site_key, trigger, account_id, request_id)
 
-    def get_run_history(self, account_id: int, limit: int = 50) -> list[dict[str, Any]]:
-        if not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise ValueError("History limit must be between 1 and 1000")
+    def get_batch(self, job_id: str) -> dict[str, Any]:
+        return self._batches.get(job_id)
+
+    def list_batches(self, limit: int = 10) -> list[dict[str, Any]]:
+        return self._batches.list_recent(limit)
+
+    async def wait_batch(self, job_id: str) -> dict[str, Any]:
+        return await self._batches.wait(job_id)
+
+    def recover_batches(self) -> None:
+        self._batches.recover_interrupted()
+
+    async def stop(self) -> None:
+        await self._batches.stop()
+
+    async def trigger_all(self, site_key: str | None = None, trigger: str = "manual") -> list[dict[str, Any]]:
+        """Compatibility wait API. Web/Bot use submit_batch instead of blocking.
+
+        Site workers execute concurrently; the runner remains the sole owner of
+        the global three-slot cap, per-site serial lock and random interval.
+        """
+        job = await self.submit_batch(site_key=site_key, trigger=trigger)
+        return (await self.wait_batch(job["id"]))["results"]
+
+    @staticmethod
+    def _history_query(account_id: int, limit: int, offset: int, status: str | None):
+        if (type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int
+                or not 0 <= offset <= 1_000_000 or status not in {None, "", *(state.value for state in CheckinStatus)}):
+            raise SafeUserError("invalid_history_query", "Invalid history query")
+        query = select(RunLogModel).where(RunLogModel.account_id == account_id)
+        if status:
+            query = query.where(RunLogModel.status == status)
+        return query.order_by(RunLogModel.started_at.desc(), RunLogModel.id.desc()).limit(limit).offset(offset)
+
+    def get_run_history(self, account_id: int, limit: int = 50, *, offset: int = 0, status: str | None = None) -> list[dict[str, Any]]:
+        query = self._history_query(account_id, limit, offset, status)
         with self.session_factory() as session:
-            if session.get(AccountModel, account_id) is None:
+            if session.exec(select(AccountModel.id).where(AccountModel.id == account_id)).first() is None:
                 raise LookupError("Account not found")
-            runs = session.exec(select(RunLogModel).where(RunLogModel.account_id == account_id).order_by(RunLogModel.started_at.desc(), RunLogModel.id.desc()).limit(limit)).all()
-            return [_run_summary(run) for run in runs]
+            timezones = dict(session.execute(select(SiteModel.key, SiteModel.timezone)).all())
+            runs = session.exec(query).all()
+            return [_run_summary(run, timezones.get(run.site_key, "UTC")) for run in runs]
+
+    def get_run_history_page(self, account_id: int, limit: int = 50, *, offset: int = 0, status: str | None = None) -> dict[str, Any]:
+        # Fetch one bounded extra row instead of counting/loading all history.
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise SafeUserError("invalid_history_query", "Invalid history page size")
+        runs = self.get_run_history(account_id, limit + 1, offset=offset, status=status)
+        return {"runs": runs[:limit], "limit": limit, "offset": offset, "status": status or "",
+                "has_next": len(runs) > limit, "has_previous": offset > 0}
 
     def get_stats(self) -> dict[str, Any]:
-        """D-01/D-05: each site's own today; cumulative confirmed reward only."""
-        now = as_utc(self.clock())
-        totals = {"success": 0, "failed": 0, "unverified": 0, "manual_required": 0, "reward": 0.0}
-        by_site: dict[str, Any] = {}
+        """SQL aggregates preserve latest state, attempts and confirmed increments."""
         with self.session_factory() as session:
-            for site in session.exec(select(SiteModel).order_by(SiteModel.key)).all():
-                spec = site.to_spec()
-                start, end = site_day_bounds(spec, now)
-                runs = session.exec(select(RunLogModel).where(RunLogModel.site_key == site.key, ((RunLogModel.business_date == site_today(spec, now)) | ((RunLogModel.business_date == None) & (RunLogModel.started_at >= start) & (RunLogModel.started_at < end))))).all()
-                item = {"site_key": site.key, "site_name": site.name, "date": start.astimezone(ZoneInfo(spec.timezone)).date().isoformat(), "timezone": spec.timezone, "success": 0, "failed": 0, "unverified": 0, "manual_required": 0, "reward": 0.0}
-                for run in runs:
-                    status = "success" if run.status in {"success", "already"} else run.status
-                    if status in item:
-                        item[status] += 1
-                    item["reward"] += run.reward
-                for key in totals:
-                    totals[key] += item[key]
-                item["total_reward"] = float(session.exec(select(func.coalesce(func.sum(RunLogModel.reward), 0)).where(RunLogModel.site_key == site.key)).one())
-                by_site[site.key] = item
-            total_reward = float(session.exec(select(func.coalesce(func.sum(RunLogModel.reward), 0))).one())
-        return {**totals, "total_reward": total_reward, "sites": by_site}
+            return aggregate_stats(session, as_utc(self.clock()))
 
 
 def _https_origin(value: str) -> str:
@@ -424,7 +502,7 @@ def _https_origin(value: str) -> str:
             raise ValueError
         return f"https://{host.lower()}" + (f":{port}" if port not in {None, 443} else "")
     except (ValueError, UnicodeError):
-        raise ValueError("Site URL must be an HTTPS domain without credentials, query or path") from None
+        raise SafeUserError("invalid_site_url", "Site URL must be an HTTPS domain without credentials, query or path") from None
 
 
 class SiteService:
@@ -435,9 +513,52 @@ class SiteService:
         self.secret_box = secret_box
         self.clock = clock or (lambda: datetime.now(UTC))
 
+    def _assert_idle(self, session: Session, site: SiteModel) -> None:
+        """Site credentials' destination/protocol must not change mid-batch/run."""
+        from checkin_app.infra.batches import BatchItemModel, BatchRunModel
+        active_item = session.exec(select(BatchItemModel.id).join(BatchRunModel).where(
+            BatchItemModel.site_key == site.key,
+            BatchItemModel.status.in_(("queued", "running")),
+            BatchRunModel.status.in_(("queued", "running")),
+        ).limit(1)).first()
+        if active_item is not None:
+            raise SafeUserError("site_batch_active", "Site belongs to an active batch")
+        now = self.clock()
+        for account in session.exec(select(AccountModel).where(
+            (AccountModel.site_id == site.id) | ((AccountModel.site_id == None) & (AccountModel.site_key == site.key)),  # noqa: E711
+            AccountModel.claim_token != None,  # noqa: E711
+        )).all():
+            _assert_idle_claim(account, now)
+
     def list_sites(self) -> list[dict[str, Any]]:
         with self.session_factory() as session:
             return [_site_view(site) for site in session.exec(select(SiteModel).order_by(SiteModel.key)).all()]
+
+    def get_site(self, key: str) -> dict[str, Any]:
+        with self.session_factory() as session:
+            site = session.exec(select(SiteModel).where(SiteModel.key == key)).first()
+            if site is None:
+                raise LookupError("Site not found")
+            return _site_view(site)
+
+    def delete_custom_site(self, key: str) -> None:
+        with self.session_factory() as session:
+            begin_immediate(session)
+            site = session.exec(select(SiteModel).where(SiteModel.key == key)).first()
+            if site is None:
+                raise LookupError("Site not found")
+            if key in BUILTIN_SITES:
+                raise SafeUserError("builtin_site_protected", "Builtin sites cannot be deleted")
+            self._assert_idle(session, site)
+            account = session.exec(select(AccountModel.id).where(
+                (AccountModel.site_id == site.id) | (AccountModel.site_key == site.key)).limit(1)).first()
+            if account is not None:
+                raise SafeUserError("site_has_accounts", "Site still has accounts")
+            # Historical timezone/evidence must not drift after key reuse.
+            if session.exec(select(RunLogModel.id).where(RunLogModel.site_key == key).limit(1)).first() is not None:
+                raise SafeUserError("site_has_history", "Site still has run history")
+            session.delete(site)
+            session.commit()
 
     def upsert_custom_site(self, site: SiteSpec | Mapping[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
         values = {**(asdict(site) if isinstance(site, SiteSpec) else dict(site or {})), **fields}
@@ -446,7 +567,7 @@ class SiteService:
             raise ValueError("Invalid site key")
         if key in BUILTIN_SITES:
             # [DECISION] builtin protocol configuration is owned by infra seeds.
-            raise ValueError("Builtin sites cannot be replaced by a custom site")
+            raise SafeUserError("builtin_site_protected", "Builtin sites cannot be replaced by a custom site")
         if set(values) - (set(SiteSpec.__dataclass_fields__) | {"enabled"}):
             raise ValueError("Unknown site fields")
         with self.session_factory() as session:
@@ -454,7 +575,8 @@ class SiteService:
             current = session.exec(select(SiteModel).where(SiteModel.key == key)).first()
             if current and current.proxy_cipher is not None and self.secret_box is None:
                 raise ValueError("SecretBox is required to preserve proxy configuration")
-            merged = {**(asdict(current.to_spec(self.secret_box)) if current else {}), **values}
+            current_spec = current.to_spec(self.secret_box) if current else None
+            merged = {**(asdict(current_spec) if current_spec else {}), **values}
             enabled = merged.pop("enabled", current.enabled if current else True)
             if not isinstance(enabled, bool):
                 raise ValueError("Enabled must be a boolean")
@@ -475,10 +597,15 @@ class SiteService:
             try:
                 spec = SiteSpec(**merged)
                 ZoneInfo(spec.timezone)
-                if spec.quota_per_unit <= 0:
+                if type(spec.quota_per_unit) not in (int, float) or not math.isfinite(spec.quota_per_unit) or spec.quota_per_unit <= 0:
                     raise ValueError
-            except (TypeError, ValueError, KeyError):
-                raise ValueError("Invalid site configuration") from None
+            except (TypeError, ValueError, KeyError, OverflowError):
+                raise SafeUserError("invalid_site_configuration", "Invalid site configuration") from None
+            if current_spec is not None and any(
+                getattr(current_spec, field) != getattr(spec, field)
+                for field in SiteSpec.__dataclass_fields__ if field not in {"key", "name"}
+            ):
+                self._assert_idle(session, current)
             model = SiteModel.from_spec(spec)
             if spec.proxy_url:
                 if self.secret_box is None:
@@ -512,6 +639,15 @@ class SiteService:
             current = session.exec(select(SiteModel).where(SiteModel.key == key)).first()
             if current is None:
                 raise LookupError("Site not found")
+            proxy_supplied = "proxy_url" in values and values["proxy_url"] != ""
+            proxy = validate_proxy_url(values["proxy_url"]) if proxy_supplied else None
+            sensitive = (
+                "logout_method" in values and values["logout_method"] != current.logout_method
+            ) or (proxy_supplied and (
+                proxy is not None or current.proxy_url is not None or current.proxy_cipher is not None
+            ))
+            if sensitive:
+                self._assert_idle(session, current)
             if "enabled" in values:
                 if not isinstance(values["enabled"], bool):
                     raise ValueError("Enabled must be a boolean")
@@ -520,8 +656,7 @@ class SiteService:
                 if values["logout_method"] not in {"GET", "POST"}:
                     raise ValueError("Invalid logout method")
                 current.logout_method = values["logout_method"]
-            if "proxy_url" in values and values["proxy_url"] != "":
-                proxy = validate_proxy_url(values["proxy_url"])
+            if proxy_supplied:
                 if proxy is None:
                     current.proxy_cipher = None
                     current.proxy_url = None

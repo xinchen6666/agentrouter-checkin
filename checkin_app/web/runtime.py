@@ -20,8 +20,9 @@ from checkin_app.core.events import AsyncEventBus
 from checkin_app.core.runner import CheckinRunner
 from checkin_app.core.scheduler import CheckinScheduler
 from checkin_app.core.services import AccountService, CheckinService, SiteService
+from checkin_app.core.notifications import NOTIFICATION_SEED_KEYS, NotificationService
 from checkin_app.infra.db import create_db_engine, init_db
-from checkin_app.infra.models import NotifyChannelModel
+from checkin_app.infra.models import AppSettingModel, NotifyChannelModel, utcnow
 from checkin_app.infra.secrets import SecretBox
 from checkin_app.notify.dispatcher import NotificationDispatcher
 from checkin_app.web.settings import WebSettings
@@ -60,6 +61,7 @@ class WebServices:
     checkin_service: Any
     site_service: Any
     admin_gate: Any
+    notification_service: Any = None
 
 
 @dataclass
@@ -69,6 +71,7 @@ class ApplicationRuntime:
     scheduler: Any
     dispatcher: Any
     bots: list[Any] = field(default_factory=list)
+    command_router: Any = None
     _started: list[Any] = field(default_factory=list, init=False)
 
     async def start(self) -> None:
@@ -87,7 +90,15 @@ class ApplicationRuntime:
                     await service.stop()
                 except Exception:
                     _LOG.warning("Application background service shutdown failed")
-            self._started.clear()
+            try:
+                if self.command_router is not None:
+                    await self.command_router.stop()
+            finally:
+                # Accepted manual jobs also exist when automatic scheduling is off.
+                # Even if a reply waiter cannot stop, collect business jobs before
+                # disposing the DB; uncertain submissions must be persisted first.
+                await self.services.checkin_service.stop()
+                self._started.clear()
         finally:
             self.engine.dispose()
 
@@ -106,7 +117,14 @@ def _configure_sites(settings: WebSettings, sites: SiteService) -> None:
 
 
 def _configure_notifications(settings: WebSettings, factory, box: SecretBox) -> None:
-    """Reconcile env-owned channels; secrets always use the existing SecretBox."""
+    """Reconcile immutable env seeds; Web edits/deletions survive restarts.
+
+    Seed metadata contains only a channel ID and a tombstone, never secrets.
+    Looking up channels by display name would recreate a Web-renamed channel
+    and silently deliver twice. A deleted seed must not be recreated either.
+    """
+    from checkin_app.infra.db import begin_immediate
+
     configured: dict[str, tuple[str, dict, dict]] = {}
     if settings.feishu_webhook_url and settings.feishu_webhook_url.get_secret_value():
         configured["env:feishu_hook"] = ("feishu_hook", {}, {
@@ -121,20 +139,51 @@ def _configure_notifications(settings: WebSettings, factory, box: SecretBox) -> 
     if settings.telegram_bot_token and settings.telegram_bot_token.get_secret_value() and settings.telegram_chat_id:
         configured["env:telegram"] = ("telegram", {"chat_id": settings.telegram_chat_id}, {
             "token": settings.telegram_bot_token.get_secret_value(),
+            "proxy_url": settings.telegram_proxy_url.get_secret_value() if settings.telegram_proxy_url else None,
         })
     with factory() as session:
-        owned = {channel.name: channel for channel in session.exec(select(NotifyChannelModel)).all() if channel.name in {"env:feishu_hook", "env:feishu_app", "env:telegram"}}
-        # [DECISION] removing env configuration disables its persisted channel,
-        # rather than silently continuing to send using old encrypted secrets.
-        for name, channel in owned.items():
+        begin_immediate(session)
+        channels = session.exec(select(NotifyChannelModel).order_by(NotifyChannelModel.id)).all()
+        by_id = {channel.id: channel for channel in channels}
+        for key in sorted(NOTIFICATION_SEED_KEYS):
+            name = "env:" + key.rsplit(":", 1)[1]
+            seed = session.get(AppSettingModel, key)
+            if seed is not None:
+                metadata = seed.value
+                if not isinstance(metadata, dict) or metadata.get("suppressed") is not False:
+                    continue  # Corrupt metadata also fails closed, never reseeds.
+                identifier = metadata.get("channel_id")
+                channel = by_id.get(identifier) if type(identifier) is int else None
+                if channel is None:
+                    seed.value = {"channel_id": None, "suppressed": True}
+                    seed.updated_at = utcnow()
+                    session.add(seed)
+                    continue
+            else:
+                # Adopt legacy env rows once, before any Web rename is possible.
+                channel = next((item for item in channels if item.name == name), None)
+                if channel is None:
+                    if name not in configured:
+                        continue
+                    channel = NotifyChannelModel(name=name, kind=configured[name][0])
+                    session.add(channel)
+                    session.flush()
+                seed = AppSettingModel(key=key, value={"channel_id": channel.id, "suppressed": False})
+                session.add(seed)
+            if channel.config.get("managed_by") == "web":
+                continue  # Web configuration is authoritative, even if env remains.
             if name not in configured:
                 channel.enabled = False
-                session.add(channel)
-        for name, (kind, public, secret) in configured.items():
-            channel = owned.get(name) or NotifyChannelModel(name=name, kind=kind)
-            channel.kind, channel.config = kind, public
-            channel.secret_cipher = box.encrypt(secret)
-            channel.strategy, channel.enabled = settings.notify_strategy, True
+            else:
+                kind, public, secret = configured[name]
+                channel.kind, channel.config = kind, public
+                channel.secret_cipher = box.encrypt(secret)
+                if "notify_strategy" in settings.model_fields_set or channel not in channels:
+                    channel.strategy = settings.notify_strategy
+                # A new default must not rewrite an existing stored policy unless
+                # the operator explicitly supplies NOTIFY_STRATEGY.
+                channel.enabled = True
+            channel.updated_at = utcnow()
             session.add(channel)
         session.commit()
 
@@ -161,6 +210,7 @@ def build_runtime(settings: WebSettings) -> ApplicationRuntime:
         runner = CheckinRunner(factory, box, events)
         accounts = AccountService(factory, box)
         checkins = CheckinService(factory, runner)
+        checkins.recover_batches()
         sites = SiteService(factory, box)
         gate = BotAdminGate(factory)
         _configure_sites(settings, sites)
@@ -170,10 +220,13 @@ def build_runtime(settings: WebSettings) -> ApplicationRuntime:
         if settings.feishu_app_id:
             bots.append(FeishuBotService(settings.feishu_app_id, settings.feishu_app_secret.get_secret_value(), router))
         if settings.telegram_bot_token and settings.telegram_bot_token.get_secret_value():
-            bots.append(TelegramPollService(settings.telegram_bot_token.get_secret_value(), router))
+            bots.append(TelegramPollService(settings.telegram_bot_token.get_secret_value(), router,
+                                           proxy=settings.telegram_proxy_url.get_secret_value() if settings.telegram_proxy_url else None))
+        dispatcher = NotificationDispatcher(factory, box, events)
+        notifications = NotificationService(factory, box, dispatcher)
         return ApplicationRuntime(
-            WebServices(accounts, checkins, sites, gate), engine,
-            CheckinScheduler(factory, runner), NotificationDispatcher(factory, box, events), bots,
+            WebServices(accounts, checkins, sites, gate, notifications), engine,
+            CheckinScheduler(factory, runner), dispatcher, bots, router,
         )
     except Exception:
         engine.dispose()

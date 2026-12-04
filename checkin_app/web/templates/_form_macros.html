@@ -1,0 +1,6 @@
+{% macro form_tokens(csrf_token, request_token=none) -%}
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {%- if request_token is not none %}
+  <input type="hidden" name="request_id" value="{{ request_token }}">
+  {%- endif %}
+{%- endmacro %}

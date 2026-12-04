@@ -54,8 +54,8 @@ def test_identity_write_and_claim_are_serialized_with_real_wal_barrier(env, oper
     _, factory, box, _, service, identifier = env
     inspected, release, started = threading.Event(), threading.Event(), threading.Event()
     original = service._assert_idle
-    def barrier(account):
-        original(account)
+    def barrier(account, session):
+        original(account, session)
         inspected.set()
         assert release.wait(5)
     service._assert_idle = barrier
@@ -203,7 +203,7 @@ def legacy_database(env, *, proxy=True, active=False):
         session.commit()
     # Produce an actual old schema, without importing any baseline/PoC modules.
     with engine.begin() as connection:
-        for name in ("ix_run_logs_business_date",):
+        for name in ("ix_run_logs_business_date", "ix_runs_site_day_account", "ix_outbox_channel_attempt", "ix_accounts_enabled_due"):
             connection.exec_driver_sql(f'DROP INDEX IF EXISTS "{name}"')
         for table, columns in _ADDITIONS.items():
             for column in columns:

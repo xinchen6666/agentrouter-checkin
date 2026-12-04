@@ -1,0 +1,34 @@
+{% set schedule = schedule_view(account|default(none)) %}
+<fieldset class="schedule-fields" data-schedule-fields data-timezone="{{ account.timezone if account else '站点时区' }}">
+  <legend>定时签到</legend>
+  <div class="schedule-controls">
+    <label>执行方式
+      <select name="schedule_mode" data-schedule-mode>
+        <option value="daily" {% if schedule.mode == 'daily' %}selected{% endif %}>每天固定时间</option>
+        <option value="custom" {% if schedule.mode == 'custom' %}selected{% endif %}>高级 Cron</option>
+      </select>
+    </label>
+    <div class="schedule-daily schedule-controls" data-schedule-panel="daily" {% if schedule.mode != 'daily' %}hidden{% endif %}>
+      <label>每天几点签到
+        <input type="time" name="daily_time" value="{{ schedule.daily_time }}" step="60" required {% if schedule.mode != 'daily' %}disabled{% endif %}>
+      </label>
+      <label>随机延迟上限（分钟）
+        <input type="number" name="jitter_minutes" value="{{ schedule.jitter_minutes }}" min="0" max="1440" step="1" required {% if schedule.mode != 'daily' %}disabled{% endif %}>
+      </label>
+      <label class="schedule-remainder" data-schedule-seconds {% if not schedule.jitter_extra_seconds %}hidden{% endif %}>额外秒数（保留原设置）
+        <input type="number" name="jitter_extra_seconds" value="{{ schedule.jitter_extra_seconds }}" min="0" max="59" step="1" required {% if schedule.mode != 'daily' %}disabled{% endif %}>
+      </label>
+    </div>
+    <div class="schedule-custom schedule-controls" data-schedule-panel="custom" {% if schedule.mode != 'custom' %}hidden{% endif %}>
+      <label>Cron 表达式
+        <input name="cron_expr" value="{{ schedule.cron_expr }}" maxlength="120" required spellcheck="false" {% if schedule.mode != 'custom' %}disabled{% endif %}>
+        <small>五段式：分钟 小时 日期 月份 星期。已有复杂计划会原样保留。</small>
+      </label>
+      <label>随机延迟上限（秒）
+        <input type="number" name="jitter_seconds" value="{{ schedule.jitter_seconds }}" min="0" max="86400" step="1" required {% if schedule.mode != 'custom' %}disabled{% endif %}>
+      </label>
+    </div>
+  </div>
+  <p class="schedule-preview" data-schedule-preview role="status" aria-live="polite">{{ schedule.label }} · {{ schedule.delay_label }}</p>
+  <p class="schedule-help">按 <strong data-schedule-timezone>{{ account.timezone if account else '所选站点时区' }}</strong> 执行。随机延迟设为 0 可关闭随机等待；避峰和同站排队仍可能顺延，以列表中的“下次预计”为准。</p>
+</fieldset>

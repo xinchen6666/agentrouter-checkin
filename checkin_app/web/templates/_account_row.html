@@ -1,15 +1,101 @@
-<tr id="account-row-{{ account.id }}">
-  <td><strong>{{ account.name }}</strong><small>#{{ account.id }} · {{ account.site_name }} · {{ account.auth_type }}</small></td>
-  <td>{% if account.manual_hold %}<span class="badge warn">需人工处理</span>{% elif not account.enabled %}<span class="badge">已暂停</span>{% else %}<span class="badge ok">已启用</span>{% endif %}<small>{{ status_label(account.last_status) }}</small></td>
-  <td><code>{{ account.cron_expr }}</code><small>{{ account.timezone }} · 延迟 ≤ {{ account.jitter_seconds }} 秒</small><small>下次：{{ account.next_run_at|display_time }}</small></td>
-  <td>{% if account.latest_run %}{{ account.latest_run.message }}{% if account.latest_run.balance_after %}<small>可用余额：${{ '%.2f'|format(account.latest_run.balance_after.quota) }}{% if account.latest_run.balance_before %} · 变动 {{ '%+.2f'|format(account.latest_run.balance_delta) }}{% endif %}</small>{% endif %}<small>{{ account.latest_run.finished_at|display_time }}</small>{% else %}<span class="muted">尚未运行</span>{% endif %}{% if message %}<p class="inline-feedback" role="status">{{ message }}</p>{% endif %}</td>
-  <td><div class="actions">
-    <form method="post" action="/accounts/{{ account.id }}/trigger" hx-post="/accounts/{{ account.id }}/trigger" hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="primary" type="submit">签到</button><span class="htmx-indicator">执行中…</span></form>
-    {% set action = 'pause' if account.enabled else 'resume' %}
-    <form method="post" action="/accounts/{{ account.id }}/{{ action }}" hx-post="/accounts/{{ account.id }}/{{ action }}" hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML" hx-disabled-elt="find button"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ '暂停' if account.enabled else '恢复' }}</button></form>
-    <a class="button" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML">编辑 / 更新凭据</a>
-    <a class="button" href="/accounts/{{ account.id }}/history" hx-get="/accounts/{{ account.id }}/history" hx-target="#account-history" hx-swap="innerHTML">历史</a>
-    {% if account.manual_hold %}<form method="post" action="/accounts/{{ account.id }}/clear-hold" hx-post="/accounts/{{ account.id }}/clear-hold" hx-confirm="已核查凭据和运行结果，确认解除人工暂停？" hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">解除人工暂停</button></form>{% endif %}
-    <form method="post" action="/accounts/{{ account.id }}/delete" hx-post="/accounts/{{ account.id }}/delete" hx-confirm="确认删除账号及其历史记录？此操作无法撤销。" hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="danger" type="submit">删除</button></form>
-  </div></td>
+{% from '_form_macros.html' import form_tokens %}
+{% set filter_group = 'hold' if account.manual_hold else ('paused' if not account.enabled else ('attention' if account.last_status in ['failed', 'unverified', 'manual_required'] else 'ok')) %}
+<tr id="account-row-{{ account.id }}" data-account-row data-site-key="{{ account.site_key }}" data-filter-group="{{ filter_group }}" data-search-text="{{ account.name }} {{ account.site_name }} {{ account.site_key }} {{ account.note or '' }}">
+  <td>
+    <div class="account-title">
+      <strong>{{ account.name }}</strong>
+      <span class="badge">#{{ account.id }}</span>
+    </div>
+    <div class="account-meta">
+      <span>{{ account.site_name }}</span>
+      <span>·</span>
+      <span>{{ {'password': '邮箱密码', 'session': 'Session', 'access_token': '令牌'}.get(account.auth_type, account.auth_type) }} ({{ account.auth_type }})</span>
+      {% if account.proxy_override %}
+        <span>·</span>
+        <span>独立代理</span>
+      {% endif %}
+    </div>
+    {% if account.note %}
+      <div class="account-note">
+        {{ account.note }}
+      </div>
+    {% endif %}
+  </td>
+  <td>
+    <div class="badge-row">
+      {% if account.manual_hold %}
+        <span class="badge warn">需人工处理</span>
+      {% elif not account.enabled %}
+        <span class="badge">已暂停</span>
+      {% else %}
+        <span class="badge ok">已启用</span>
+      {% endif %}
+      <span class="badge {{ status_tone(account.last_status) }}">{{ status_label(account.last_status) }}</span>
+    </div>
+    {% if account.consecutive_failures %}
+      <small>连续失败 {{ account.consecutive_failures }} 次</small>
+    {% endif %}
+  </td>
+  {% set schedule = schedule_view(account) %}
+  <td class="account-schedule">
+    <strong class="schedule-time">{{ schedule.label }}</strong>
+    <small>{{ schedule.delay_label }} · {{ account.timezone }}</small>
+    <div class="schedule-next">
+      <span>下次预计</span>
+      <time title="{{ account.next_run_at|display_time(account.timezone) }}">{{ account.next_run_at|display_schedule_time(account.timezone) }}</time>
+    </div>
+    <a class="schedule-edit" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML show:top">修改时间</a>
+  </td>
+  <td class="run-summary">
+    {% if account.latest_run %}
+      <div class="run-message">
+        {{ account.latest_run.message }}
+      </div>
+      {% if account.latest_run.balance_after %}
+        <div class="balance-line">
+          可用余额：${{ '%.2f'|format(account.latest_run.balance_after.quota) }}{% if account.latest_run.balance_before %} · 总池变动 {{ '%+.2f'|format(account.latest_run.balance_delta) }} · 净变动 {{ '%+.2f'|format(account.latest_run.balance_after.quota - account.latest_run.balance_before.quota) }}{% endif %}
+        </div>
+      {% endif %}
+      <small>{{ account.latest_run.finished_at|display_time(account.latest_run.timezone) }}</small>
+    {% else %}
+      <span class="muted">尚未运行</span>
+    {% endif %}
+    {% if message %}
+      <p class="inline-feedback" role="status">{{ message }}</p>
+    {% endif %}
+  </td>
+  <td>
+    <div class="actions">
+      <form method="post" action="/accounts/{{ account.id }}/trigger" hx-post="/accounts/{{ account.id }}/trigger"
+            hx-target="#batch-progress" hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit>
+        {{ form_tokens(csrf_token, request_id()) }}
+        <button class="primary" type="submit">签到</button>
+        <span class="htmx-indicator">受理中…</span>
+      </form>
+      {% set action = 'pause' if account.enabled else 'resume' %}
+      <form method="post" action="/accounts/{{ account.id }}/{{ action }}"
+            hx-post="/accounts/{{ account.id }}/{{ action }}" hx-target="#account-row-{{ account.id }}"
+            hx-swap="outerHTML" hx-disabled-elt="find button">
+        {{ form_tokens(csrf_token) }}
+        <button type="submit">{{ '暂停' if account.enabled else '恢复' }}</button>
+      </form>
+      <a class="button" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML show:top">编辑 / 更新凭据</a>
+      <a class="button" href="/accounts/{{ account.id }}/history" hx-get="/accounts/{{ account.id }}/history" hx-target="#account-history" hx-swap="innerHTML show:top">历史</a>
+      {% if account.manual_hold %}
+        <form method="post" action="/accounts/{{ account.id }}/clear-hold"
+              hx-post="/accounts/{{ account.id }}/clear-hold" hx-confirm="已核查凭据和运行结果，确认解除人工暂停？"
+              data-confirm-label="确认解除" data-confirm-subject="{{ account.name }}"
+              hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML">
+          {{ form_tokens(csrf_token) }}
+          <button type="submit">解除人工暂停</button>
+        </form>
+      {% endif %}
+      <form method="post" action="/accounts/{{ account.id }}/delete" hx-post="/accounts/{{ account.id }}/delete"
+            hx-confirm="确认删除账号及其历史记录？此操作无法撤销。" data-confirm-label="确认删除" data-confirm-subject="{{ account.name }}"
+            hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML">
+        {{ form_tokens(csrf_token) }}
+        <button class="danger" type="submit">删除</button>
+      </form>
+    </div>
+  </td>
 </tr>

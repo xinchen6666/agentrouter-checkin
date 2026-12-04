@@ -1,18 +1,64 @@
 {% extends 'base.html' %}
+{% from '_form_macros.html' import form_tokens %}
 {% block title %}Bot 绑定 · 签到管理{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">BOT BINDING</p><h1>绑定平台身份</h1><p class="muted">绑定在管理台完成；Bot 不接收账号密码或 Cookie。</p></div></div>
-<section class="panel"><h2>生成 / 刷新绑定码</h2><p class="muted">飞书填写用户 open_id；Telegram 填写数字 user_id。绑定码有效期 10 分钟，只能消费一次。</p>
-  <form method="post" action="/binding/generate" hx-post="/binding/generate" hx-target="#binding-result" hx-swap="innerHTML" hx-disabled-elt="find button">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="form-grid"><label>平台<select name="platform"><option value="feishu">飞书</option><option value="telegram">Telegram</option></select></label><label>平台用户 ID<input name="user_id" required maxlength="256" autocomplete="off"></label></div>
-    <button class="primary" type="submit">生成 / 刷新码</button>
-  </form>
-  <div id="binding-result" aria-live="polite"></div>
-</section>
-<section class="panel"><h2>消费已有绑定码</h2><p class="muted">填写生成时相同的平台、用户 ID，以及要关联的 chat_id。新绑定默认仅有查询权限。</p>
-  {% include '_binding_consume_form.html' %}
-  <div id="binding-feedback" role="status" aria-live="polite"></div>
-</section>
-{% include '_bindings_list.html' %}
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">BOT BINDING</p>
+      <h1>绑定平台身份</h1>
+      <p class="muted">绑定在管理台完成；Bot 不接收账号密码或 Cookie。</p>
+    </div>
+  </div>
+  <section class="panel">
+    <h2>推荐：免查 ID 的身份发现</h2>
+    <p class="muted">生成邀请 → 在目标会话发送“绑定 邀请码” → 回到 Web 确认候选。Bot 全程静默，确认前没有任何查询或控制权限。</p>
+    <form method="post" action="/binding/invite" hx-post="/binding/invite" hx-target="#invitation-result"
+          hx-swap="innerHTML" hx-disabled-elt="find button" class="actions actions-wide actions-end">
+      {{ form_tokens(csrf_token) }}
+      <label>
+        平台
+        <select name="platform">
+          <option value="feishu">飞书</option>
+          <option value="telegram">Telegram</option>
+        </select>
+      </label>
+      <button class="primary" type="submit">生成一次性身份发现码</button>
+    </form>
+    <div id="invitation-result"></div>
+  </section>
+  {% include '_binding_requests.html' %}
+  <div class="two-col two-col-spaced">
+    <section class="panel">
+      <h2>高级：生成 / 刷新指定身份绑定码</h2>
+      <p class="muted">飞书填写用户 open_id；Telegram 填写数字 user_id。绑定码有效期 10 分钟，只能消费一次。</p>
+      <form method="post" action="/binding/generate" hx-post="/binding/generate" hx-target="#binding-result"
+            hx-swap="innerHTML" hx-disabled-elt="find button">
+        {{ form_tokens(csrf_token) }}
+        <div class="form-grid">
+          <label>
+            平台
+            <select name="platform">
+              <option value="feishu">飞书</option>
+              <option value="telegram">Telegram</option>
+            </select>
+          </label>
+          <label>
+            平台用户 ID
+            <input name="user_id" required maxlength="256" autocomplete="off" placeholder="ou_… 或数字 ID">
+          </label>
+        </div>
+        <div class="form-actions">
+          <button class="primary" type="submit">生成 / 刷新码</button>
+        </div>
+      </form>
+      <div id="binding-result" aria-live="polite"></div>
+    </section>
+    <section class="panel">
+      <h2>消费已有绑定码</h2>
+      <p class="muted">填写生成时相同的平台、用户 ID，以及要关联的 chat_id。新绑定默认仅有查询权限。</p>
+      {% include '_binding_consume_form.html' %}
+      <div id="binding-feedback" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+  {% include '_bindings_list.html' %}
 {% endblock %}

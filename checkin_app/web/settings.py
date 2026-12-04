@@ -27,7 +27,21 @@ class WebSettings(BaseSettings):
     feishu_webhook_secret: SecretStr | None = Field(default=None, validation_alias="FEISHU_WEBHOOK_SECRET")
     telegram_bot_token: SecretStr | None = Field(default=None, validation_alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: str | None = Field(default=None, validation_alias="TELEGRAM_CHAT_ID")
-    notify_strategy: str = Field(default="fail_only", validation_alias="NOTIFY_STRATEGY")
+    telegram_proxy_url: SecretStr | None = Field(default=None, validation_alias="TELEGRAM_PROXY_URL")
+    notify_strategy: str = Field(default="always", validation_alias="NOTIFY_STRATEGY")
+
+    @field_validator("telegram_proxy_url")
+    @classmethod
+    def validate_telegram_proxy(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value():
+            return None
+        from checkin_app.core.services import validate_proxy_url
+
+        try:
+            validate_proxy_url(value.get_secret_value())
+        except ValueError:
+            raise ValueError("TELEGRAM_PROXY_URL must be a valid HTTP(S)/SOCKS proxy URL") from None
+        return value
 
     @field_validator("public_base_url")
     @classmethod

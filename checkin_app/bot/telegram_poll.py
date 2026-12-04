@@ -10,6 +10,7 @@ from sqlalchemy.dialects.sqlite import insert
 from checkin_app.infra.models import AppSettingModel
 from typing import Any
 
+from checkin_app.bot.commands import dispatch_reply, router_lifecycle
 from checkin_app.notify.telegram import TelegramBot
 
 _LOG = logging.getLogger(__name__)
@@ -17,9 +18,9 @@ _LOG = logging.getLogger(__name__)
 
 class TelegramPollService:
     def __init__(self, bot: TelegramBot | str, router: Any, *, sleep=asyncio.sleep,
-                 poll_timeout: int = 30, transport=None) -> None:
+                 poll_timeout: int = 30, transport=None, proxy: str | None = None) -> None:
         self._owns_bot = isinstance(bot, str)
-        self.bot = TelegramBot(bot, transport=transport) if self._owns_bot else bot
+        self.bot = TelegramBot(bot, transport=transport, proxy=proxy) if self._owns_bot else bot
         self.router, self.sleep, self.poll_timeout = router, sleep, poll_timeout
         self.session_factory = getattr(router, "session_factory", None)
         suffix = hashlib.sha256(bot.encode()).hexdigest()[:16] if isinstance(bot, str) else "default"
@@ -30,12 +31,16 @@ class TelegramPollService:
                 saved = session.get(AppSettingModel, self.offset_key)
                 self.offset = saved.value if saved and isinstance(saved.value, int) else None
         self._task: asyncio.Task | None = None
+        self._stopping = False
 
     async def _on_message(self, chat_id, user_id, text, message_id) -> None:
         try:
-            reply = await self.router.handle("telegram", str(user_id), str(chat_id), text, message_id)
-            if reply:
-                await self.bot.sendMessage(chat_id, reply)
+            if self._stopping:
+                return
+            async def reply(text):
+                if not self._stopping:
+                    await self.bot.sendMessage(chat_id, text)
+            await dispatch_reply(self.router, "telegram", str(user_id), str(chat_id), text, message_id, reply)
         except Exception:
             _LOG.warning("Telegram 单条命令处理失败")
 
@@ -70,13 +75,17 @@ class TelegramPollService:
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
+        self._stopping = False
+        await router_lifecycle(self.router, "start", "telegram")
         self._task = asyncio.create_task(self._run(), name="telegram-bot-poll")
         await asyncio.sleep(0)
 
     async def stop(self) -> None:
+        self._stopping = True
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
+        await router_lifecycle(self.router, "stop", "telegram")
         if self._owns_bot:
             await self.bot.aclose()

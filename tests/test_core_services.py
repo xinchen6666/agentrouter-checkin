@@ -1,4 +1,4 @@
-"""D-01/D-03/D-05/D-07/D-12: public facades, encrypted writes and sequential batches."""
+"""D-01/D-03/D-05/D-07/D-12: encrypted facades and parallel site batches."""
 
 import asyncio
 import json
@@ -117,7 +117,8 @@ async def test_run_history_latest_summary_stats_and_cascade_delete(env):
     assert len(history) == 1 and history[0]["status"] == "already"
     assert accounts.list_accounts()[0]["latest_run"]["id"] == history[0]["id"]
     stats = service.get_stats()
-    assert stats["success"] == 2
+    assert stats["success"] == 1
+    assert stats["run_count"] == 2 and stats["run_counts"]["already"] == 1
     assert stats["total_reward"] == 25
     assert stats["sites"]["agentrouter"]["date"] == "2026-11-29"
     accounts.delete_account(identifier)
@@ -181,6 +182,43 @@ def test_active_claim_prevents_secret_rebinding_or_deletion(env):
         accounts.set_credentials(identifier, {"auth_type": "session"})
     with pytest.raises(ValueError, match="currently running"):
         accounts.delete_account(identifier)
+
+
+@pytest.mark.parametrize("method", ["custom", "runtime"])
+@pytest.mark.parametrize("legacy_link", [False, True])
+@pytest.mark.parametrize("phase,expired", [("claimed", False), ("submitted", False), ("submitted", True), ("claimed", True)])
+def test_site_changes_fence_existing_claims_and_invalidate_only_expired_unsubmitted_owners(env, method, legacy_link, phase, expired):
+    factory, box, clock, accounts = env
+    sites = SiteService(factory, box, clock=clock)
+    sites.upsert_custom_site(key="claimed-site", name="Claimed", kind="newapi", base_url="https://original.example")
+    identifier = accounts.create_account(name="owner", site_key="claimed-site", credentials={"auth_type": "session"})["id"]
+    with factory() as session:
+        account = session.get(AccountModel, identifier)
+        if legacy_link:
+            account.site_id = None
+        account.claim_token = "previous-owner"
+        account.execution_phase = phase
+        account.running_until = clock() + timedelta(minutes=-1 if expired else 10)
+        session.add(account)
+        session.commit()
+    original = next(site for site in sites.list_sites() if site["key"] == "claimed-site")
+    def update():
+        if method == "custom":
+            return sites.upsert_custom_site(key="claimed-site", base_url="https://replacement.example")
+        return sites.update_site_runtime("claimed-site", proxy_url="https://proxy.example:8080")
+    if expired and phase == "claimed":
+        update()
+        with factory() as session:
+            assert session.get(AccountModel, identifier).claim_token is None
+        runner = CheckinRunner(factory, box, clock=clock)
+        assert not runner._renew(identifier, "previous-owner")
+    else:
+        message = "requires recovery" if expired else "currently running"
+        with pytest.raises(ValueError, match=message):
+            update()
+        assert next(site for site in sites.list_sites() if site["key"] == "claimed-site") == original
+        # An emergency pause remains legal even for an uncertain submitted run.
+        assert not sites.update_site_runtime("claimed-site", enabled=False)["enabled"]
 
 
 @pytest.mark.parametrize("proxy", [None, "", "http://localhost:8080", "https://proxy.example:443", "socks5://127.0.0.1:1080", "socks5h://[::1]:1080", "http://proxy-user:proxy-private@proxy.example:8080"])

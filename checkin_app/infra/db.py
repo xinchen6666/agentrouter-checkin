@@ -14,6 +14,32 @@ from checkin_app.infra.models import SiteModel
 from checkin_app.providers.types import BUILTIN_SITES
 
 
+_UDF_REGISTERED_KEY = "checkin_query_functions_registered"
+
+
+def _on_connect_register_udfs(dbapi_connection: Any, connection_record: Any) -> None:
+    from checkin_app.infra.query_functions import register_query_functions
+    register_query_functions(dbapi_connection)
+    connection_record.info[_UDF_REGISTERED_KEY] = True
+
+
+def _on_checkout_register_udfs(dbapi_connection: Any, connection_record: Any, connection_proxy: Any) -> None:
+    if not connection_record.info.get(_UDF_REGISTERED_KEY):
+        from checkin_app.infra.query_functions import register_query_functions
+        register_query_functions(dbapi_connection)
+        connection_record.info[_UDF_REGISTERED_KEY] = True
+
+
+def ensure_query_functions(db_engine: Engine) -> None:
+    """Idempotently register SQLite query UDFs for both new and existing pooled connections."""
+    if db_engine.dialect.name != "sqlite":
+        return
+    if not event.contains(db_engine, "connect", _on_connect_register_udfs):
+        event.listen(db_engine, "connect", _on_connect_register_udfs)
+    if not event.contains(db_engine, "checkout", _on_checkout_register_udfs):
+        event.listen(db_engine, "checkout", _on_checkout_register_udfs)
+
+
 def create_db_engine(database_url: str | Path | None = None, **kwargs: Any) -> Engine:
     """创建 SQLite WAL 引擎；D-08 保证事务、外键和有界锁等待。"""
     target = str(database_url or os.environ.get("CHECKIN_DATABASE_URL", "sqlite:///data/checkin.db"))
@@ -23,6 +49,7 @@ def create_db_engine(database_url: str | Path | None = None, **kwargs: Any) -> E
         Path(target.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     connect_args = {"check_same_thread": False, "timeout": 10, **kwargs.pop("connect_args", {})}
     db_engine = create_engine(target, connect_args=connect_args, **kwargs)
+    ensure_query_functions(db_engine)
 
     @event.listens_for(db_engine, "connect")
     def sqlite_pragmas(dbapi_connection: Any, connection_record: Any) -> None:
@@ -56,8 +83,11 @@ def begin_immediate(session: Session) -> None:
 
 def init_db(engine: Engine | None = None, secret_box=None) -> Engine:
     """Upgrade atomically and insert missing seeds without replacing user config."""
+    from checkin_app.infra import batches  # noqa: F401 - register durable job tables
+    from checkin_app.bot import models as bot_models  # noqa: F401 - register invitation table
     from checkin_app.infra.migrations import migrate
     db_engine = engine or get_engine()
+    ensure_query_functions(db_engine)
     with db_engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:

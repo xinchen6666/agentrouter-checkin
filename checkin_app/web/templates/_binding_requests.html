@@ -1,0 +1,41 @@
+{% from '_form_macros.html' import form_tokens %}
+<section class="panel" id="binding-requests" hx-get="/binding/requests" hx-trigger="every 5s" hx-swap="outerHTML">
+  <div class="section-heading">
+    <h2>待确认身份（未授权）</h2>
+    <button id="binding-requests-refresh" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">刷新候选</button>
+  </div>
+  {% if notice %}
+    <p class="notice" role="status">{{ notice }}</p>
+  {% endif %}
+  <p class="muted">有效邀请只采集发送者 ID 与目标会话；任何候选在您明确批准前都不能查询或控制账号。确认身份与会话无误后授权，默认只读。</p>
+  {% for candidate in binding_requests %}
+    <article class="channel-card">
+      <p><strong>{{ candidate.platform }}</strong> · 用户 <code>{{ candidate.user_id }}</code> · 会话 <code>{{ candidate.chat_id }}</code></p>
+      <div class="actions actions-wide">
+        <form method="post" action="/binding/requests/{{ candidate.id }}/approve"
+              hx-post="/binding/requests/{{ candidate.id }}/approve" hx-target="#binding-requests" hx-swap="outerHTML"
+              hx-disabled-elt="find button" hx-confirm="确认这是本人及预期会话？批准将授予所选权限。"
+              class="actions actions-wide actions-center">
+          {{ form_tokens(csrf_token) }}
+          <label class="checkbox">
+            <input name="is_admin" type="checkbox" value="true">
+            <span>授予管理员（可签到、暂停、恢复）</span>
+          </label>
+          <button class="primary" type="submit">确认绑定</button>
+        </form>
+        <form method="post" action="/binding/requests/{{ candidate.id }}/reject"
+              hx-post="/binding/requests/{{ candidate.id }}/reject" hx-target="#binding-requests" hx-swap="outerHTML">
+          {{ form_tokens(csrf_token) }}
+          <button type="submit">拒绝</button>
+        </form>
+      </div>
+    </article>
+  {% else %}
+    <p class="empty">暂无有效候选。先生成身份发现码，再在 Bot 目标会话发送绑定指令。</p>
+  {% endfor %}
+</section>
+{% if refresh_bindings %}
+  {% with bindings_oob=True %}
+    {% include '_bindings_list.html' %}
+  {% endwith %}
+{% endif %}

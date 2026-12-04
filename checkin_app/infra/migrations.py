@@ -11,6 +11,11 @@ from sqlmodel import SQLModel
 from checkin_app.providers.session_codec import redact_url
 
 
+#: Current additive schema version recorded in ``app_settings.schema_version``.
+#: Diagnostics compare against it; any future migration must bump it here.
+SCHEMA_VERSION = 4
+
+
 class MigrationError(RuntimeError):
     """Stable diagnostics: never include the failed secret or database row."""
 
@@ -23,7 +28,21 @@ _ADDITIONS = {
         "execution_started_at": "DATETIME", "execution_version": "INTEGER",
     },
     "run_logs": {"business_date": "TEXT", "provider_started_at": "DATETIME"},
+    "notification_outbox": {"last_attempt_at": "DATETIME"},
 }
+
+# Query-specific indexes also cover existing databases; metadata.create_all
+# alone does not add indexes to tables that were present before this version.
+_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_runs_account_latest ON run_logs(account_id, started_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_runs_account_status_latest ON run_logs(account_id, status, started_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_runs_site_day_account ON run_logs(site_key, business_date, account_id)",
+    "CREATE INDEX IF NOT EXISTS ix_outbox_due ON notification_outbox(status, next_retry_at, id)",
+    "CREATE INDEX IF NOT EXISTS ix_outbox_channel_attempt ON notification_outbox(channel_id, last_attempt_at)",
+    "CREATE INDEX IF NOT EXISTS ix_batch_items_account_active ON batch_items(account_id, status, batch_id)",
+    "CREATE INDEX IF NOT EXISTS ix_batch_items_site_active ON batch_items(site_key, status, batch_id)",
+    "CREATE INDEX IF NOT EXISTS ix_accounts_enabled_due ON accounts(enabled, manual_hold, next_run_at)",
+)
 
 
 def migrate(connection, secret_box=None) -> None:
@@ -45,6 +64,8 @@ def migrate(connection, secret_box=None) -> None:
             # A legacy active lease has no proof that a provider was never called.
             connection.exec_driver_sql("UPDATE accounts SET execution_phase='submitted', execution_trigger='catchup', execution_started_at=claimed_at, execution_version=credential_version WHERE claim_token IS NOT NULL")
     SQLModel.metadata.create_all(connection)
+    for ddl in _INDEXES:
+        connection.exec_driver_sql(ddl)
     try:
         for row in connection.execute(text("SELECT id, proxy_override, secret_cipher FROM accounts WHERE proxy_override IS NOT NULL")).mappings():
             proxy = row["proxy_override"]
@@ -82,4 +103,8 @@ def migrate(connection, secret_box=None) -> None:
         raise
     except Exception:
         raise MigrationError("Database upgrade failed; original key and backup are required") from None
-    connection.execute(text("INSERT INTO app_settings (key, value, updated_at) VALUES ('schema_version', '2', CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value='2', updated_at=CURRENT_TIMESTAMP"))
+    connection.execute(
+        text("INSERT INTO app_settings (key, value, updated_at) VALUES ('schema_version', :version, CURRENT_TIMESTAMP) "
+             "ON CONFLICT(key) DO UPDATE SET value=:version, updated_at=CURRENT_TIMESTAMP"),
+        {"version": str(SCHEMA_VERSION)},
+    )

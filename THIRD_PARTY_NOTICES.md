@@ -75,13 +75,21 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## HTMX 2.0.4 — 0BSD
+## HTMX 2.0.11 — 0BSD
 
-Source: https://github.com/bigskysoftware/htmx/tree/v2.0.4
-Distribution: https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js
+Source: https://github.com/bigskysoftware/htmx/tree/v2.0.11
+Official npm package: https://registry.npmjs.org/htmx.org/2.0.11
+Distribution: https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz
 
-Bundled unchanged as `checkin_app/web/static/htmx.min.js` with
-`checkin_app/web/static/HTMX-LICENSE.txt`.
+Pinned to 2.0.11 (not the 4.x line). The official npm archive was verified against
+its registry SHA-512 SRI and SHA-1 shasum before copying `package/dist/htmx.min.js`
+unchanged to `checkin_app/web/static/htmx.min.js` (52,182 bytes). The existing
+`checkin_app/web/static/HTMX-LICENSE.txt` is byte-identical to `package/LICENSE`
+and remains bundled; no CDN or online package lookup is required at runtime.
+
+- npm archive SRI: `sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==`
+- npm archive SHA-1: `a85363c4c5af94cd634df04c4b83d06dd0e91aa7`
+- bundled JavaScript SHA-256: `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`
 
 ```text
 Zero-Clause BSD

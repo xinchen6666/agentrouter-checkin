@@ -4,7 +4,8 @@ import asyncio
 import json
 import sqlite3
 import stat
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -60,6 +61,25 @@ def test_production_lifespan_starts_and_stops_all_configured_services(tmp_path, 
     lock = InstanceLock(tmp_path / "instance.lock")
     lock.acquire()
     lock.release()
+
+
+async def test_failed_reply_waiter_shutdown_still_collects_business_jobs_before_disposing_db():
+    events = []
+    async def stop_replies():
+        events.append("replies")
+        raise RuntimeError("reply-stop-failure")
+    async def stop_checkins():
+        events.append("checkins")
+    engine = SimpleNamespace(dispose=Mock(side_effect=lambda: events.append("dispose")))
+    services = runtime.WebServices(None, SimpleNamespace(stop=AsyncMock(side_effect=stop_checkins)), None, None)
+    assembled = runtime.ApplicationRuntime(services, engine,
+                                          SimpleNamespace(stop=AsyncMock()), SimpleNamespace(stop=AsyncMock()),
+                                          command_router=SimpleNamespace(stop=AsyncMock(side_effect=stop_replies)))
+    with pytest.raises(RuntimeError, match="reply-stop-failure"):
+        await assembled.stop()
+    assert events == ["replies", "checkins", "dispose"]
+    services.checkin_service.stop.assert_awaited_once()
+    engine.dispose.assert_called_once()
 
 
 def test_absent_bot_credentials_skip_bot_initialization(tmp_path, monkeypatch):

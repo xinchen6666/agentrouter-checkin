@@ -1,3 +1,9 @@
 {% extends 'base.html' %}
 {% block title %}操作提示 · 签到管理{% endblock %}
-{% block content %}<section class="panel"><h1>操作未完成</h1>{% include '_error.html' %}<a class="button" href="/accounts">返回账号管理</a></section>{% endblock %}
+{% block content %}
+  <section class="panel">
+    <h1>操作未完成</h1>
+    {% include '_error.html' %}
+    <a class="button" href="/accounts">返回账号管理</a>
+  </section>
+{% endblock %}

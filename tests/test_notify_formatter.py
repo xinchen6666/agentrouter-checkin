@@ -5,7 +5,52 @@ import json
 
 import pytest
 
-from checkin_app.notify.formatter import format_feishu_card, format_notification, should_notify
+from checkin_app.notify.formatter import format_feishu_card, format_notification, mask_account_name, should_notify
+
+
+def test_same_prefix_accounts_have_stable_distinct_public_identifiers():
+    first = format_notification({"account_id": 1, "account_name": "主账号A", "status": "success", "trigger": "manual"})["content"]["text"]
+    second = format_notification({"account_id": 2, "account_name": "主账号B", "status": "success", "trigger": "manual"})["content"]["text"]
+    assert "#1 主***" in first and "#2 主***" in second
+    assert "主账号" not in first + second
+    assert mask_account_name("demo", "token=private") == "d***"
+    assert mask_account_name("demo", "1" * 5000) == "d***"
+
+
+@pytest.mark.parametrize("source,label", [("manual", "Web 手动"), ("cron", "定时调度"), ("bot", "Bot 指令"), ("catchup", "启动补签")])
+def test_trigger_time_and_balance_changes_are_separate_from_confirmed_reward(source, label):
+    snapshot = {"account_id": 7, "account_name": "私人账号", "status": "success", "trigger": source,
+                "timezone": "America/New_York", "finished_at": "2026-11-29T04:00:00+00:00",
+                "balance_before": {"quota": 100, "used": 10}, "balance_after": {"quota": 118, "used": 17},
+                "balance_delta": 25, "usage": 7, "reward": 20}
+    text = format_notification(snapshot)["content"]["text"]
+    assert f"触发来源：{label}" in text
+    assert "2026-11-28 23:00:00 -0500 (America/New_York)" in text
+    assert "余额：118.00" in text and "签到前余额：100.00" in text
+    assert "可用余额净变动：+18.00" in text
+    assert "总额度池变动（参考）：+25.00" in text and "期间消耗（参考）：7.00" in text
+    assert "确认奖励：20.00" in text
+
+
+def test_missing_balances_or_reward_are_unknown_not_fake_zero():
+    text = format_notification({"status": "unverified", "trigger": "bot", "reward": 0})["content"]["text"]
+    assert "余额：未知" in text and "确认奖励：未知" in text
+    assert "变动" not in text and "0.00" not in text
+
+
+@pytest.mark.parametrize("state", ["success", "already"])
+@pytest.mark.parametrize("reward", [0, 25, None])
+def test_unknown_reward_flag_never_turns_aggregate_zero_into_confirmed_reward(state, reward):
+    snapshot = {"status": state, "reward": reward, "reward_known": False}
+    for rendered in (format_notification(snapshot), format_feishu_card(snapshot)):
+        text = json.dumps(rendered, ensure_ascii=False)
+        assert "确认奖励：未知" in text and "确认奖励：0.00" not in text and "确认奖励：25.00" not in text
+
+
+def test_confirmed_zero_reward_and_legacy_snapshot_remain_known():
+    for flag in ({"reward_known": True}, {}):
+        text = format_notification({"status": "success", "reward": 0, **flag})["content"]["text"]
+        assert "确认奖励：0.00" in text
 
 
 @pytest.fixture
