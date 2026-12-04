@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlmodel import Session
 
+import checkin_app.web as web_package
 from checkin_app.bot.commands import BotAdminGate
 from checkin_app.core.notifications import NotificationService, SafeUserError
 from checkin_app.core.runner import CheckinRunner
@@ -430,7 +431,9 @@ def test_web_notifications_displays_channel_health_and_unassigned_warning_safely
         engine.dispose()
 
     # Direct template render with delivery_summary verifies unassigned_failed alert and unknown error code sanitization
-    templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "checkin_app" / "web" / "templates"))
+    # Release checks relocate tests away from the source tree; use the loaded package.
+    templates_dir = Path(web_package.__file__).resolve().parent / "templates"
+    templates = Jinja2Templates(directory=str(templates_dir))
     templates.env.filters["display_time"] = display_time
     rendered = templates.get_template("_notifications.html").render(
         csrf_token="csrf-placeholder",
