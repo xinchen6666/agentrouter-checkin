@@ -1,0 +1,68 @@
+{% from '_form_macros.html' import form_tokens %}
+{% from '_notification_fields.html' import fields with context %}
+{% set _summary = delivery_summary|default(none) %}
+{% set _error_labels = {'delivery_failed': '投递失败', 'no_enabled_channel': '无可用通知渠道', 'channel_deleted': '渠道已删除'} %}
+<section id="notification-channels" class="panel" aria-live="polite">
+  <div class="section-heading">
+    <h2>已配置通知渠道</h2>
+    <small>设置更新用于后续发送；已发出的通知不会重发。</small>
+  </div>
+  <p class="muted">启动配置渠道在 Web 保存后由 Web 管理，重命名不会重复创建。删除渠道会持久停用对应启动配置种子，重启也不会自动重建；如需恢复，请在下方重新添加并测试。</p>
+  {% if notice %}
+    <p class="notice" role="status">{{ notice }}</p>
+  {% endif %}
+  {% if _summary and _summary.get('unassigned_failed', 0) > 0 %}
+    <p class="error" role="alert">近 24 小时有 {{ _summary.unassigned_failed }} 条通知因无可用或已删除渠道投递失败（错误码：<code>no_enabled_channel</code> / <code>channel_deleted</code>）。请确认已启用至少一个通知渠道；通知失败不会重新触发签到。</p>
+  {% endif %}
+  {% for channel in channels %}
+    {% set delivery = channel.delivery if channel.delivery is defined and channel.delivery else {'sent': 0, 'suppressed': 0, 'pending': 0, 'failed': 0, 'last_error': none, 'last_failed_at': none, 'next_retry_at': none} %}
+    {% set safe_error = delivery.last_error if delivery.last_error in _error_labels else ('delivery_failed' if delivery.last_error else none) %}
+    <article class="channel-card" id="notification-channel-{{ channel.id }}">
+      <div class="section-heading">
+        <div>
+          <strong>{{ channel.name }}</strong>
+          <small>#{{ channel.id }} · {{ {'feishu_hook': '飞书群机器人', 'feishu_app': '飞书应用', 'telegram': 'Telegram'}.get(channel.kind, channel.kind) }} · {{ 'Web 管理（重启保留）' if channel.managed_by == 'web' else '启动配置（保存后由 Web 管理）' }}</small>
+        </div>
+        <span class="badge {{ 'ok' if channel.enabled else '' }}">{{ '启用' if channel.enabled else '停用' }}</span>
+      </div>
+      <p>策略：{{ {'always': '每次推送（含成功）', 'fail_only': '仅异常 / 待核验', 'on_change': '状态变化或需要关注'}.get(channel.strategy, '未知策略（停止推送）') }}{% if channel.config.get('chat_id') %} · 目标：<code>{{ channel.config.chat_id }}</code>{% elif channel.config.get('open_id') %} · 目标：<code>{{ channel.config.open_id }}</code>{% endif %}</p>
+      <p class="muted">近 24 小时投递：成功 {{ delivery.sent }} · 策略跳过 {{ delivery.suppressed }} · 失败 {{ delivery.failed }}；全部在途待重试 {{ delivery.pending }}{% if safe_error %} · 最近异常：{{ _error_labels[safe_error] }}（<code>{{ safe_error }}</code>）{% endif %}{% if delivery.last_failed_at %} · 最近失败：{{ delivery.last_failed_at|display_time('Asia/Shanghai') }}{% endif %}{% if delivery.next_retry_at %} · 下次重试：{{ delivery.next_retry_at|display_time('Asia/Shanghai') }}{% endif %}</p>
+      {% if not channel.credentials_readable %}
+        <p class="error" role="alert">配置密文无法读取，请检查原主密钥和备份；不要重新生成或替换主密钥。</p>
+      {% endif %}
+      <details>
+        <summary>修改配置 / 策略</summary>
+        <form method="post" action="/notifications/{{ channel.id }}" hx-post="/notifications/{{ channel.id }}"
+              hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="find button">
+          {{ form_tokens(csrf_token) }}
+          <input type="hidden" name="kind" value="{{ channel.kind }}">
+          <input type="hidden" name="expected_revision" value="{{ channel.revision }}">
+          {{ fields(channel.kind, channel) }}
+          <p class="muted">敏感字段留空保留原密文；清空必需凭据时须同时停用。页面已变旧时会拒绝覆盖，请刷新后重试。</p>
+          <div class="form-actions">
+            <button class="primary" type="submit">保存修改</button>
+            <span class="htmx-indicator" role="status">正在保存…</span>
+          </div>
+        </form>
+      </details>
+      <div class="actions actions-spaced">
+        <form method="post" action="/notifications/{{ channel.id }}/test" hx-post="/notifications/{{ channel.id }}/test"
+              hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="find button">
+          {{ form_tokens(csrf_token) }}
+          <button type="submit">测试发送</button>
+          <span class="htmx-indicator" role="status">正在单次发送测试通知…</span>
+        </form>
+        <form method="post" action="/notifications/{{ channel.id }}/delete"
+              hx-post="/notifications/{{ channel.id }}/delete" hx-target="#notification-channels" hx-swap="outerHTML"
+              hx-disabled-elt="find button" hx-confirm="确认删除此通知渠道？未发送通知不会自动转投其他渠道。" data-confirm-label="确认删除"
+              data-confirm-subject="{{ channel.name }}">
+          {{ form_tokens(csrf_token) }}
+          <input type="hidden" name="expected_revision" value="{{ channel.revision }}">
+          <button class="danger" type="submit">删除渠道</button>
+        </form>
+      </div>
+    </article>
+  {% else %}
+    <p class="empty">暂无通知渠道。请在下方添加并测试；未配置渠道时签到照常记录，但不会主动推送。</p>
+  {% endfor %}
+</section>

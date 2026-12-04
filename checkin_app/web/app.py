@@ -14,23 +14,36 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from checkin_app.core.errors import SafeUserError
 from checkin_app.notify.formatter import status_label
 from checkin_app.providers.session_codec import parse_session_input
 from checkin_app.web import runtime as assembly
+from checkin_app.web.assets import AssetURLs, IMMUTABLE_CACHE_CONTROL, StaticAssets, merge_vary
 from checkin_app.web.runtime import InstanceLock, WebServices
+from checkin_app.web.schedules import ScheduleInput, schedule_view
 from checkin_app.web.settings import WebSettings
+from checkin_app.web.timefmt import display_schedule_time, display_time
 
 _ROOT = Path(__file__).parent
 _CSRF_COOKIE = "checkin_csrf"
 _LOG = logging.getLogger(__name__)
+
+
+def _status_tone(status: str | None) -> str:
+    if status in {"success", "already"}:
+        return "ok"
+    if status in {"unverified", "manual_required"}:
+        return "warn"
+    if status == "failed":
+        return "danger"
+    return "neutral"
 
 
 class WebError(Exception):
@@ -58,9 +71,9 @@ class CredentialInput(BaseModel):
         try:
             state = parse_session_input(self.cookie_input)
         except (ValueError, TypeError):
-            raise WebError(422, "Cookie 或 curl 格式无效，请检查后重试。") from None
+            raise WebError(422, "Cookie、curl 或浏览器 JSON 格式无效，请检查后重试。") from None
         if not state.cookies:
-            raise WebError(422, "未解析到 Cookie，请粘贴 Cookie 请求头或 curl 命令。")
+            raise WebError(422, "未解析到 Cookie，请粘贴请求头、curl 或浏览器 JSON 导出。")
         return {"auth_type": "session", "cookies": state.cookies, "cookie_attributes": state.cookie_attributes,
                 "api_user": self.api_user.strip() or state.api_user}
 
@@ -70,7 +83,7 @@ class CredentialReplaceInput(CredentialInput):
     clear_proxy: bool = False
 
 
-class AccountInput(CredentialInput):
+class AccountInput(CredentialInput, ScheduleInput):
     name: str = Field(min_length=1, max_length=120)
     site_key: str = Field(min_length=1, max_length=64)
     cron_expr: str = Field(default="0 1 * * *", max_length=120)
@@ -79,7 +92,7 @@ class AccountInput(CredentialInput):
     proxy_override: str = Field(default="", max_length=512, repr=False)
 
 
-class AccountEditInput(BaseModel):
+class AccountEditInput(ScheduleInput):
     name: str = Field(min_length=1, max_length=120)
     cron_expr: str = Field(max_length=120)
     jitter_seconds: int = Field(ge=0, le=86400)
@@ -97,6 +110,38 @@ class ConsumeInput(BindingInput):
     code: str = Field(min_length=1, max_length=256, repr=False)
     chat_id: str = Field(min_length=1, max_length=256)
     is_admin: bool = False
+
+
+class NotificationInput(BaseModel):
+    name: str = Field(default="", max_length=120)
+    kind: Literal["feishu_hook", "feishu_app", "telegram"]
+    enabled: Literal["true", "false"] = "true"
+    strategy: Literal["always", "fail_only", "on_change"] = "always"
+    app_id: str = Field(default="", max_length=256)
+    chat_id: str = Field(default="", max_length=256)
+    open_id: str = Field(default="", max_length=256)
+    message_type: Literal["text", "interactive", "card"] = "text"
+    webhook_url: str = Field(default="", max_length=8192, repr=False)
+    secret: str = Field(default="", max_length=8192, repr=False)
+    app_secret: str = Field(default="", max_length=8192, repr=False)
+    token: str = Field(default="", max_length=8192, repr=False)
+    proxy_url: str = Field(default="", max_length=512, repr=False)
+    clear_fields: list[Literal["webhook_url", "secret", "app_secret", "token", "proxy_url"]] = Field(default_factory=list)
+    expected_revision: str = Field(default="", max_length=64)
+
+    def values(self) -> dict:
+        fields = {"feishu_hook": ("message_type", "webhook_url", "secret"),
+                  "feishu_app": ("app_id", "chat_id", "open_id", "message_type", "app_secret"),
+                  "telegram": ("chat_id", "token", "proxy_url")}[self.kind]
+        result = {key: getattr(self, key) for key in ("name", "kind", "strategy", *fields)}
+        result.update(enabled=self.enabled == "true", clear_fields=self.clear_fields)
+        if self.expected_revision:
+            result["expected_revision"] = self.expected_revision
+        return result
+
+
+class InvitationInput(BaseModel):
+    platform: Literal["feishu", "telegram"]
 
 
 class SiteInput(BaseModel):
@@ -138,6 +183,8 @@ async def _service(method, *args, **kwargs):
             return await method(*args, **kwargs)
         result = await run_in_threadpool(method, *args, **kwargs)
         return await result if inspect.isawaitable(result) else result
+    except SafeUserError as exc:
+        raise WebError(422, exc.public_message) from None
     except LookupError:
         raise WebError(404, "未找到对应账号或站点。") from None
     except ValueError:
@@ -157,8 +204,14 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     settings = settings or WebSettings()
     csrf_key = secrets.token_bytes(32)
     templates = Jinja2Templates(directory=str(_ROOT / "templates"))
+    asset_urls = AssetURLs(_ROOT / "static")
+    templates.env.globals["static_url"] = asset_urls
     templates.env.globals["status_label"] = status_label
-    templates.env.filters["display_time"] = lambda value: value.isoformat(sep=" ", timespec="minutes") if hasattr(value, "isoformat") else (value or "未计划")
+    templates.env.globals["status_tone"] = _status_tone
+    templates.env.globals["schedule_view"] = schedule_view
+    templates.env.filters["display_time"] = display_time
+    templates.env.filters["display_schedule_time"] = display_schedule_time
+    templates.env.globals["request_id"] = lambda: secrets.token_hex(16)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -175,6 +228,9 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
                 yield
             finally:
                 app.state.ready = False
+                stop = getattr(services.checkin_service, "stop", None)
+                if stop is not None:
+                    await _service(stop)
             return
         lock = InstanceLock(settings.instance_lock_path)
         lock.acquire()
@@ -215,26 +271,38 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     async def proxy_auth(request: Request, call_next):
         token = settings.configured_token()
         public_health = request.url.path == "/healthz" and request.method == "GET"
+        authenticated = False
         supplied = request.headers.getlist("x-admin-token")
         if not public_health and not token.strip():
             response = JSONResponse({"detail": "ADMIN_TOKEN is not configured"}, status_code=503)
         elif not public_health and (len(supplied) != 1 or not _equal(supplied[0], token)):
             response = JSONResponse({"detail": "Administrator authentication required"}, status_code=401)
         else:
+            authenticated = not public_health
             old_csrf = request.cookies.get(_CSRF_COOKIE, "")
             request.state.csrf_token = old_csrf if valid_csrf(old_csrf) else signed_csrf()
             if request.method not in {"GET", "HEAD", "OPTIONS"} and len(await request.body()) > 65536:
                 response = JSONResponse({"detail": "Request body is too large"}, status_code=413)
             else:
                 response = await call_next(request)
-            if not public_health and old_csrf != request.state.csrf_token:
+            static_response = (request.method in {"GET", "HEAD"} and response.status_code in {200, 304}
+                               and bool(getattr(request.state, "static_asset", None)))
+            if not public_health and not static_response and old_csrf != request.state.csrf_token:
                 secure = bool(settings.public_base_url and settings.public_base_url.startswith("https://")) or request.url.scheme == "https"
                 response.set_cookie(_CSRF_COOKIE, request.state.csrf_token, httponly=True, secure=secure, samesite="strict", path="/")
+        static_asset = getattr(request.state, "static_asset", None)
+        real_static = (authenticated and request.method in {"GET", "HEAD"}
+                       and response.status_code in {200, 304} and bool(static_asset))
+        cache_control = (IMMUTABLE_CACHE_CONTROL if real_static and static_asset["version_matches"] else "no-store")
+        if real_static and "set-cookie" in response.headers:
+            # Cacheable assets never refresh CSRF (nor retain downstream cookies).
+            del response.headers["set-cookie"]
         response.headers.update({
-            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer", "Vary": "HX-Request, Cookie",
+            "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         })
+        merge_vary(response.headers, "HX-Request", "Cookie")
         return response
 
     def render(request: Request, name: str, *, status_code: int = 200, headers: dict | None = None, **context):
@@ -281,8 +349,13 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):
-        stats = await _service(get_services(request).checkin_service.get_stats)
-        return render(request, "_stats.html" if request.headers.get("hx-request") == "true" else "dashboard.html", stats=stats)
+        svc = get_services(request)
+        stats = await _service(svc.checkin_service.get_stats)
+        attention = await _service(svc.account_service.list_attention_accounts, limit=8)
+        delivery = (await _service(svc.notification_service.get_delivery_summary)
+                    if svc.notification_service is not None else None)
+        return render(request, "_stats.html" if request.headers.get("hx-request") == "true" else "dashboard.html",
+                      stats=stats, attention_accounts=attention, delivery_summary=delivery)
 
     async def account_context(request: Request, **extra):
         svc = get_services(request)
@@ -292,13 +365,24 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return render(request, "_account_row.html", account=account, message=message)
 
     @app.get("/accounts", response_class=HTMLResponse)
-    async def accounts_page(request: Request):
-        context = await account_context(request)
+    async def accounts_page(request: Request, site_key: Annotated[str, Query(max_length=64)] = ""):
+        svc = get_services(request)
+        selected_site = site_key.strip() or None
+        accounts = await _service(svc.account_service.list_accounts, site_key=selected_site) if selected_site else await _service(svc.account_service.list_accounts)
+        sites = await _service(svc.site_service.list_sites)
+        context = {"accounts": accounts, "sites": sites, "selected_site": selected_site or ""}
+        if request.headers.get("hx-request") != "true":
+            context["batches"] = await _service(svc.checkin_service.list_batches)
         return render(request, "_account_rows.html" if request.headers.get("hx-request") == "true" else "accounts.html", **context)
 
     @app.post("/accounts", response_class=HTMLResponse)
     async def create_account(request: Request, form: Annotated[AccountInput, Form()]):
         await csrf(request)
+        if "auth_type" not in await request.form():
+            sites = await _service(get_services(request).site_service.list_sites)
+            target = next((site for site in sites if site["key"] == form.site_key), None)
+            if target is not None:
+                form.auth_type = target["recommended_auth_type"]
         credentials = form.credentials()
         await _service(get_services(request).account_service.create_account, {
             "name": form.name, "site_key": form.site_key, "cron_expr": form.cron_expr,
@@ -310,18 +394,29 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return render(request, "_account_rows.html", **await account_context(request), notice="账号已创建。")
 
     @app.post("/accounts/trigger-all", response_class=HTMLResponse)
-    async def trigger_all(request: Request, site_key: Annotated[str, Form(max_length=64)] = ""):
+    async def trigger_all(request: Request, site_key: Annotated[str, Form(max_length=64)] = "", request_id: Annotated[str, Form(max_length=128)] = ""):
         await csrf(request)
-        results = await _service(get_services(request).checkin_service.trigger_all,
-                                 site_key=site_key.strip() or None, trigger="manual")
-        counts = {}
-        for item in results:
-            state = item.get("status")
-            label = {"already_running": "正在执行中", "manual_hold": "需人工处理", "disabled": "已暂停", "site_disabled": "站点已停用"}.get(state) or status_label(state)
-            counts[label] = counts.get(label, 0) + 1
-        details = "，".join(f"{label} {count}" for label, count in counts.items())
-        notice = f"批量签到已完成：共 {len(results)} 个账号" + (f"（{details}）。" if details else "；没有可执行的账号。")
-        return render(request, "_account_rows.html", **await account_context(request), notice=notice)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
+            raise WebError(422, "请刷新页面获取操作编号；结果不明时不要盲目重发签到。")
+        batch = await _service(get_services(request).checkin_service.submit_batch,
+                               site_key=site_key.strip() or None, trigger="manual", request_id=request_id)
+        notice = (f"批量签到已受理：共 {batch['total']} 个账号；跨站点并发、同站点按间隔排队。"
+                  if batch["total"] else "没有可执行的账号。")
+        return render(request, "_batch_status.html", status_code=202 if batch["total"] else 200,
+                      headers={"Location": f"/batches/{batch['id']}"},
+                      notice=notice, batch=batch, batch_oob=False)
+
+    @app.get("/batches/{job_id}", response_class=HTMLResponse)
+    async def batch_status(request: Request, job_id: str):
+        batch = await _service(get_services(request).checkin_service.get_batch, job_id)
+        # This GET is strictly an observer: it never creates/retries work.
+        return render(request, "_batch_status.html", batch=batch, batch_oob=False)
+
+    @app.get("/api/batches/{job_id}")
+    async def batch_json(request: Request, job_id: str):
+        batch = await _service(get_services(request).checkin_service.get_batch, job_id)
+        from fastapi.encoders import jsonable_encoder
+        return JSONResponse(jsonable_encoder(batch))
 
     @app.get("/accounts/{account_id}/edit", response_class=HTMLResponse)
     async def edit_account(request: Request, account_id: int):
@@ -333,7 +428,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     @app.post("/accounts/{account_id}", response_class=HTMLResponse)
     async def update_account(request: Request, account_id: int, form: Annotated[AccountEditInput, Form()]):
         await csrf(request)
-        values = form.model_dump(exclude={"proxy_override", "clear_proxy"})
+        values = form.model_dump(include={"name", "cron_expr", "jitter_seconds", "note"})
         if form.clear_proxy:
             values["proxy_override"] = None
         elif form.proxy_override.strip():
@@ -353,17 +448,17 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return await account_row(request, result, "凭据已加密更新；如有人工暂停，请核查后显式解除。")
 
     @app.post("/accounts/{account_id}/trigger", response_class=HTMLResponse)
-    async def trigger(request: Request, account_id: int):
+    async def trigger(request: Request, account_id: int, request_id: Annotated[str, Form(max_length=128)] = ""):
         await csrf(request)
-        svc = get_services(request)
-        result = await _service(svc.checkin_service.trigger_checkin, account_id, trigger="manual")
-        account = await _service(svc.account_service.get_account, account_id)
-        if isinstance(result, str):
-            message = {"already_running": "该账号正在执行中，请稍后查看结果。", "manual_hold": "账号需人工处理，请更新凭据并显式解除人工暂停。", "disabled": "账号已暂停，请先恢复。", "site_disabled": "站点已停用。"}.get(result, "操作已处理，请查看运行历史。")
-        else:
-            status = result.get("status") if isinstance(result, dict) else getattr(result, "status", None)
-            message = "签到结果：" + status_label(status)
-        return await account_row(request, account, message)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
+            raise WebError(422, "请刷新页面获取操作编号；结果不明时不要盲目重发签到。")
+        batch = await _service(get_services(request).checkin_service.submit_batch,
+                               account_id=account_id, trigger="manual", request_id=request_id)
+        # Acceptance is independent of the HTTP request. Same request_id, polling,
+        # disconnection and restart can only observe this persisted operation.
+        return render(request, "_batch_status.html", status_code=202,
+                      headers={"Location": f"/batches/{batch['id']}"},
+                      notice="单账号签到已受理；请在此查看排队状态与最终结果。", batch=batch, batch_oob=False)
 
     async def change_state(request: Request, account_id: int, action: str, message: str):
         await csrf(request)
@@ -389,17 +484,103 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return Response("", media_type="text/html", headers={"HX-Trigger": json.dumps({"flash": {"message": "账号已删除。"}}, ensure_ascii=True)})
 
     @app.get("/accounts/{account_id}/history", response_class=HTMLResponse)
-    async def history(request: Request, account_id: int):
+    async def history(request: Request, account_id: int, limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                      offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+                      status: Annotated[str, Query(max_length=32)] = ""):
         svc = get_services(request)
         account = await _service(svc.account_service.get_account, account_id)
-        runs = await _service(svc.checkin_service.get_run_history, account_id, limit=50)
-        return render(request, "_history.html" if request.headers.get("hx-request") == "true" else "history.html", account=account, runs=runs)
+        page = await _service(svc.checkin_service.get_run_history_page, account_id, limit=limit, offset=offset, status=status)
+        return render(request, "_history.html" if request.headers.get("hx-request") == "true" else "history.html",
+                      account=account, runs=page["runs"], page=page)
+
+    def notification_service(request: Request):
+        service = get_services(request).notification_service
+        if service is None:
+            raise WebError(503, "通知配置服务尚未就绪。")
+        return service
+
+    async def notification_context(request: Request):
+        service = notification_service(request)
+        return {"channels": await _service(service.list_channels),
+                "delivery_summary": await _service(service.get_delivery_summary)}
+
+    async def notifications_result(request: Request, notice: str):
+        return render(request, "_notifications.html", **await notification_context(request), notice=notice)
+
+    @app.get("/notifications", response_class=HTMLResponse)
+    async def notifications_page(request: Request):
+        return render(request, "_notifications.html" if request.headers.get("hx-request") == "true" else "notifications.html",
+                      **await notification_context(request))
+
+    @app.post("/notifications", response_class=HTMLResponse)
+    async def create_notification(request: Request, form: Annotated[NotificationInput, Form()]):
+        await csrf(request)
+        await _service(notification_service(request).create_channel, form.values())
+        return await notifications_result(request, "通知渠道已加密保存；设置立即用于后续推送，无需重启。")
+
+    @app.post("/notifications/{channel_id}", response_class=HTMLResponse)
+    async def update_notification(request: Request, channel_id: int, form: Annotated[NotificationInput, Form()]):
+        await csrf(request)
+        if not re.fullmatch(r"[0-9a-f]{64}", form.expected_revision):
+            raise WebError(422, "请刷新通知设置后再保存，避免覆盖并发修改。")
+        await _service(notification_service(request).update_channel, channel_id, form.values())
+        return await notifications_result(request, "通知设置已更新；空密钥输入保留原密文，策略立即生效。")
+
+    @app.post("/notifications/{channel_id}/test", response_class=HTMLResponse)
+    async def test_notification(request: Request, channel_id: int):
+        await csrf(request)
+        try:
+            result = await _service(notification_service(request).test_channel, channel_id)
+        except WebError as exc:
+            if exc.status == 503:
+                raise WebError(503, "测试发送结果未确认，不会自动重试。请在目标会话检查后决定是否重新测试。") from None
+            raise
+        return await notifications_result(request, result["message"])
+
+    @app.post("/notifications/{channel_id}/delete", response_class=HTMLResponse)
+    async def delete_notification(request: Request, channel_id: int, expected_revision: Annotated[str, Form(max_length=64)] = ""):
+        await csrf(request)
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_revision):
+            raise WebError(422, "请刷新通知设置后再删除。")
+        await _service(notification_service(request).delete_channel, channel_id, expected_revision=expected_revision)
+        return await notifications_result(request, "通知渠道已删除；未发送通知不会自动转投其他渠道。")
 
     @app.get("/binding", response_class=HTMLResponse)
     async def binding_page(request: Request):
         # [DECISION] GET only renders; code creation is a CSRF-protected POST.
-        bindings = await _service(get_services(request).admin_gate.list_bindings)
-        return render(request, "binding.html", bindings=bindings)
+        gate = get_services(request).admin_gate
+        bindings = await _service(gate.list_bindings)
+        pending = await _service(gate.list_binding_requests)
+        return render(request, "binding.html", bindings=bindings, binding_requests=pending)
+
+    @app.post("/binding/invite", response_class=HTMLResponse)
+    async def invite_binding(request: Request, form: Annotated[InvitationInput, Form()]):
+        await csrf(request)
+        code = await _service(get_services(request).admin_gate.generate_invitation, form.platform, ttl_seconds=600)
+        return render(request, "_binding_invitation.html", code=code, platform=form.platform)
+
+    @app.get("/binding/requests", response_class=HTMLResponse)
+    async def binding_requests(request: Request):
+        pending = await _service(get_services(request).admin_gate.list_binding_requests)
+        return render(request, "_binding_requests.html", binding_requests=pending)
+
+    @app.post("/binding/requests/{request_id}/approve", response_class=HTMLResponse)
+    async def approve_binding(request: Request, request_id: int, is_admin: Annotated[bool, Form()] = False):
+        await csrf(request)
+        gate = get_services(request).admin_gate
+        await _service(gate.approve_binding_request, request_id, is_admin=is_admin)
+        pending = await _service(gate.list_binding_requests)
+        bindings = await _service(gate.list_bindings)
+        return render(request, "_binding_requests.html", binding_requests=pending, bindings=bindings,
+                      refresh_bindings=True, notice="身份已由管理员确认绑定；权限按本次显式选择授予。")
+
+    @app.post("/binding/requests/{request_id}/reject", response_class=HTMLResponse)
+    async def reject_binding(request: Request, request_id: int):
+        await csrf(request)
+        gate = get_services(request).admin_gate
+        await _service(gate.reject_binding_request, request_id)
+        pending = await _service(gate.list_binding_requests)
+        return render(request, "_binding_requests.html", binding_requests=pending, notice="候选身份已拒绝；未获得任何权限。")
 
     @app.post("/binding/generate", response_class=HTMLResponse)
     async def generate_binding(request: Request, form: Annotated[BindingInput, Form()]):
@@ -462,20 +643,55 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         sites = await _service(get_services(request).site_service.list_sites)
         return render(request, "_sites.html" if request.headers.get("hx-request") == "true" else "sites.html", sites=sites)
 
-    @app.post("/sites", response_class=HTMLResponse)
-    async def create_site(request: Request, form: Annotated[SiteInput, Form()]):
-        await csrf(request)
+    @app.get("/sites/{site_key}/edit", response_class=HTMLResponse)
+    async def edit_site(request: Request, site_key: str):
+        service = get_services(request).site_service
+        site = await _service(service.get_site, site_key)
+        if site["is_builtin"]:
+            raise WebError(422, SafeUserError("builtin_site_protected").public_message)
+        if request.headers.get("hx-request") == "true":
+            return render(request, "_site_editor.html", site=site)
+        return render(request, "sites.html", sites=await _service(service.list_sites), editing=site)
+
+    async def site_values(request: Request, form: SiteInput) -> dict:
         values = form.model_dump(exclude={"backup_urls_text", "proxy_url", "clear_proxy"})
-        submitted = await request.form()
-        if "backup_urls_text" in submitted:
+        if "backup_urls_text" in await request.form():
             values["backup_urls"] = [url.strip() for url in re.split(r"[,\r\n]+", form.backup_urls_text) if url.strip()]
         if form.clear_proxy:
             values["proxy_url"] = None
         elif form.proxy_url.strip():
             values["proxy_url"] = form.proxy_url
-        await _service(get_services(request).site_service.upsert_custom_site, values)
+        return values
+
+    @app.post("/sites", response_class=HTMLResponse)
+    async def create_site(request: Request, form: Annotated[SiteInput, Form()]):
+        await csrf(request)
+        await _service(get_services(request).site_service.upsert_custom_site, await site_values(request, form))
         sites = await _service(get_services(request).site_service.list_sites)
         return render(request, "_sites.html", sites=sites, notice="站点配置已保存。")
+
+    @app.post("/sites/{site_key}", response_class=HTMLResponse)
+    async def update_site(request: Request, site_key: str, form: Annotated[SiteInput, Form()]):
+        await csrf(request)
+        if form.key != site_key:
+            raise WebError(422, "编辑站点不能变更 key；如需新的目的地，请单独创建站点并绑定新凭据。")
+        service = get_services(request).site_service
+        site = await _service(service.get_site, site_key)
+        if site["is_builtin"]:
+            raise WebError(422, SafeUserError("builtin_site_protected").public_message)
+        # Only submitted UI fields are merged by the service; hidden protocol
+        # paths, quota conversion, WAF flags and encrypted proxy remain intact.
+        await _service(service.upsert_custom_site, await site_values(request, form))
+        return render(request, "_sites.html", sites=await _service(service.list_sites),
+                      notice="自定义站点已更新；未展示的协议字段和留空代理保持原值。", clear_site_editor=True)
+
+    @app.post("/sites/{site_key}/delete", response_class=HTMLResponse)
+    async def delete_site(request: Request, site_key: str):
+        await csrf(request)
+        service = get_services(request).site_service
+        await _service(service.delete_custom_site, site_key)
+        return render(request, "_sites.html", sites=await _service(service.list_sites),
+                      notice="无关联账号和历史记录的自定义站点已删除。", clear_site_editor=True)
 
     @app.post("/sites/{site_key}/runtime", response_class=HTMLResponse)
     async def update_site_runtime(request: Request, site_key: str, form: Annotated[SiteRuntimeInput, Form()]):
@@ -489,7 +705,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         sites = await _service(get_services(request).site_service.list_sites)
         return render(request, "_sites.html", sites=sites, notice="站点运行设置已保存。")
 
-    app.mount("/static", StaticFiles(directory=str(_ROOT / "static")), name="static")
+    app.mount("/static", StaticAssets(asset_urls), name="static")
     return app
 
 

@@ -34,6 +34,9 @@ dependencies = [
   "itsdangerous==2.2.0",
 ]
 
+[project.scripts]
+checkin = "checkin_app.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "respx==0.23.1", "build==1.6.1", "hatchling==1.33.0"]
 
@@ -60,7 +63,7 @@ packages = ["checkin_app"]
 [tool.hatch.build.targets.sdist]
 include = [
   "/checkin_app", "/tests", "/scripts", "/deploy",
-  "/docs/RELEASE_NOTES.md", "/docs/DEPLOYMENT.md", "/docs/ARCHITECTURE.md",
+  "/docs/RELEASE_NOTES.md", "/docs/DEPLOYMENT.md", "/docs/ARCHITECTURE.md", "/docs/WAF_FALLBACK.md", "/docs/MAINTENANCE.md", "/docs/BOT_SETUP.md",
   "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml",
   "/requirements*.lock", "/Dockerfile", "/compose.yaml", "/.env.example", "/.dockerignore",
   "/.github/workflows/ci.yml", "/.gitignore",

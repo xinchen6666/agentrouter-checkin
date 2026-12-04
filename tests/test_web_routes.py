@@ -1,6 +1,7 @@
 """Web permissions, HTMX service feedback and encrypted credential workflows."""
 
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -58,6 +59,8 @@ def add(web, **fields):
 
 
 def post(web, url, data=None, **headers):
+    if url == "/accounts/trigger-all" or re.fullmatch(r"/accounts/\d+/trigger", url):
+        data = {"request_id": uuid.uuid4().hex, **(data or {})}
     return web.client.post(url, data=data, headers={"HX-Request": "true", "X-CSRF-Token": web.client.cookies["checkin_csrf"], **headers})
 
 
@@ -110,7 +113,7 @@ def test_security_headers_and_local_htmx_no_admin_token_in_html(web):
     assert "httponly" in response.headers.get("set-cookie", "").lower() or web.client.cookies.get("checkin_csrf")
     asset = web.client.get("/static/htmx.min.js")
     assert asset.status_code == 200 and len(asset.content) > 40000
-    assert "2.0.4" in asset.text
+    assert 'version:"2.0.11"' in asset.text
 
 
 def test_csrf_missing_forged_and_cross_origin_are_rejected(web):
@@ -217,14 +220,16 @@ def test_password_update_encrypted_and_manual_hold_is_explicit(web):
 def test_trigger_and_history_feedback_use_checkin_service_without_secret_leaks(web):
     identifier = add(web)["id"]
     response = post(web, f"/accounts/{identifier}/trigger")
-    assert response.status_code == 200 and "签到结果" in response.text
+    assert response.status_code == 202 and "单账号签到已受理" in response.text
     assert PRIVATE not in response.text and TOKEN not in response.text
-    web.checkin_spy.trigger_checkin.assert_awaited_once_with(identifier, trigger="manual")
+    assert web.checkin_spy.submit_batch.call_args.kwargs["account_id"] == identifier
+    web.checkin_spy.trigger_checkin.assert_not_awaited()
+    web.client.portal.call(web.checkins.wait_batch, response.headers["location"].split("/")[-1])
     web.provider.assert_awaited_once()
     history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request": "true"})
     assert history.status_code == 200 and "25.00" in history.text and "<html" not in history.text
     assert PRIVATE not in history.text
-    web.checkin_spy.get_run_history.assert_called_once_with(identifier, limit=50)
+    web.checkin_spy.get_run_history_page.assert_called_once_with(identifier, limit=50, offset=0, status="")
     assert web.checkins.get_stats()["total_reward"] == 25
 
 
@@ -238,7 +243,8 @@ def test_history_and_account_row_show_available_balance(web):
         balance_before=BalanceSnapshot(quota=1000.5, used=20.0), balance_after=BalanceSnapshot(quota=1025.5, used=20.0),
         balance_delta=25.0,
     )
-    post(web, f"/accounts/{identifier}/trigger")
+    accepted = post(web, f"/accounts/{identifier}/trigger")
+    web.client.portal.call(web.checkins.wait_batch, accepted.headers["location"].split("/")[-1])
 
     history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request": "true"})
     assert history.status_code == 200
@@ -255,7 +261,8 @@ def test_history_and_account_row_show_available_balance(web):
 def test_history_shows_unconfirmed_balance_without_snapshot(web):
     """上游未返回余额时必须明确标注未确认，不能伪装成 $0.00。"""
     identifier = add(web)["id"]
-    post(web, f"/accounts/{identifier}/trigger")
+    accepted = post(web, f"/accounts/{identifier}/trigger")
+    web.client.portal.call(web.checkins.wait_batch, accepted.headers["location"].split("/")[-1])
     history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request": "true"})
     assert history.status_code == 200
     assert "可用余额：<span class=\"muted\">未确认</span>" in history.text
@@ -263,12 +270,159 @@ def test_history_shows_unconfirmed_balance_without_snapshot(web):
     assert "本次变动" not in history.text
 
 
-@pytest.mark.parametrize("state,feedback", [("already_running", "正在执行中"), ("manual_hold", "需人工处理"), ("disabled", "已暂停"), ("site_disabled", "已停用")])
+def test_site_local_run_and_next_schedule_times_are_explicit_in_page(web):
+    from checkin_app.infra.models import RunLogModel
+    identifier = add(web)["id"]
+    timestamp = datetime(2026, 12, 1, 17, 0, tzinfo=UTC)
+    with web.factory() as session:
+        account = session.get(AccountModel, identifier)
+        account.next_run_at = timestamp
+        session.add(account)
+        session.add(RunLogModel(account_id=identifier, site_key="agentrouter", status="already", message="verified",
+                                started_at=timestamp, finished_at=timestamp, evidence={"reward_confirmed":None}))
+        session.commit()
+    rows = web.client.get("/accounts", headers={"HX-Request":"true"})
+    assert rows.text.count("2026-12-02 01:00:00 (Asia/Shanghai, UTC+08:00)") == 2
+    history = web.client.get(f"/accounts/{identifier}/history", headers={"HX-Request":"true"})
+    assert "2026-12-02 01:00:00 (Asia/Shanghai, UTC+08:00)" in history.text
+    assert "金额未确认" in history.text and "已确认奖励：$0.00" not in history.text
+
+
+def test_batch_http_acceptance_is_fast_progress_readonly_and_reposts_are_observers(web):
+    import asyncio
+    import time
+    async def gates():
+        return asyncio.Event(), asyncio.Event()
+    started, release = web.client.portal.call(gates)
+    async def provider(*args,**kwargs):
+        started.set()
+        await release.wait()
+        return CheckinOutcome(CheckinStatus.SUCCESS,"confirmed " + PRIVATE,verification=VerificationEvidence(reward_confirmed=25))
+    web.provider.side_effect = provider
+    add(web)
+    operation = "web-batch-once-operation-123"
+    before = time.monotonic()
+    response = post(web,"/accounts/trigger-all",{"request_id":operation})
+    assert response.status_code == 202 and time.monotonic()-before < 2
+    assert "批量签到已受理" in response.text and "every 2s" in response.text
+    assert "确认奖励：金额未确认" in response.text and "已知余额合计：未知" in response.text
+    web.client.portal.call(started.wait)
+    job_id = response.headers["location"].split("/")[-1]
+    page = web.client.get("/accounts")
+    assert page.text.count('id="batch-progress"') == 1
+    repeated = post(web,"/accounts/trigger-all",{"request_id":operation})
+    assert repeated.headers["location"] == response.headers["location"]
+    snapshot = web.client.get(f"/api/batches/{job_id}")
+    assert snapshot.json()["status"] == "running" and PRIVATE not in snapshot.text
+    assert web.client.get(f"/api/batches/{job_id}",headers={"X-Admin-Token":"wrong"}).status_code == 401
+    assert web.client.get(f"/batches/{job_id}",headers={"X-Admin-Token":"wrong"}).status_code == 401
+    async def finish():
+        release.set()
+        return await web.checkins.wait_batch(job_id)
+    final = web.client.portal.call(finish)
+    assert final["status"] == "completed" and final["completed"] == 1
+    assert "every 2s" not in web.client.get(response.headers["location"]).text
+    post(web,"/accounts/trigger-all",{"request_id":operation})
+    web.provider.assert_awaited_once()
+    missing_id = web.client.post("/accounts/trigger-all",headers={"HX-Request":"true","X-CSRF-Token":web.client.cookies["checkin_csrf"]})
+    assert missing_id.status_code == 422 and "不要盲目" in missing_id.text
+
+
+@pytest.mark.parametrize("case", ["empty", "unknown", "zero", "interrupted"])
+def test_batch_progress_distinguishes_unknown_or_empty_amount_from_confirmed_zero(web, case):
+    import asyncio
+    if case != "empty":
+        add(web)
+    if case == "interrupted":
+        async def make_event():
+            return asyncio.Event()
+        entered = web.client.portal.call(make_event)
+        async def blocked(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+        web.provider.side_effect = blocked
+    else:
+        amount = 0 if case == "zero" else None
+        web.provider.return_value = CheckinOutcome(CheckinStatus.SUCCESS, "ledger evidence",
+            verification=VerificationEvidence(log_confirmed_today=True, reward_confirmed=amount))
+    response = post(web, "/accounts/trigger-all")
+    assert response.status_code == (200 if case == "empty" else 202)
+    job_id = response.headers["location"].split("/")[-1]
+    if case == "interrupted":
+        web.client.portal.call(entered.wait)
+        web.client.portal.call(web.checkins.stop)
+    else:
+        web.client.portal.call(web.checkins.wait_batch, job_id)
+    status = web.client.get(response.headers["location"])
+    snapshot = web.client.get(f"/api/batches/{job_id}").json()
+    assert snapshot["balance_known"] == 0 and "已知余额合计：未知" in status.text
+    if case == "zero":
+        assert "确认奖励：$0.00" in status.text and snapshot["reward_known"] == 1
+        assert snapshot["reward_unknown"] == 0
+    else:
+        assert "确认奖励：金额未确认" in status.text and "确认奖励：$0.00" not in status.text
+        assert snapshot["reward_known"] == 0 and snapshot["reward_unknown"] == (0 if case == "empty" else 1)
+    assert PRIVATE not in status.text
+
+
+def test_browser_cookie_json_form_and_recommended_auth_selection(web):
+    import json
+    page = web.client.get("/accounts")
+    assert 'data-auth-default="password"' in page.text
+    assert 'value="password" selected' in page.text
+    assert "Cookie / Token 模式仅能只读核验" in page.text
+    response = post(web,"/accounts",{"name":"email-default", "site_key":"agentrouter", "username":"owner@example.test", "password":PRIVATE})
+    assert response.status_code == 200
+    assert web.accounts.list_accounts()[0]["auth_type"] == "password"
+    cookie = [{"name":"session", "value":PRIVATE,"domain":"anyrouter.top","path":"/api","secure":True,"hostOnly":True}]
+    response = post(web,"/accounts",{"name":"json-cookie", "site_key":"anyrouter", "auth_type":"session", "cookie_input":json.dumps(cookie)})
+    assert response.status_code == 200 and PRIVATE not in response.text
+    accounts = web.accounts.list_accounts()
+    imported = next(account for account in accounts if account["name"] == "json-cookie")
+    with web.factory() as session:
+        payload = web.box.decrypt(session.get(AccountModel,imported["id"]).secret_cipher)
+        assert payload["cookie_attributes"]["session"]["host_only"] is True
+        assert payload["cookie_attributes"]["session"]["path"] == "/api"
+    bad = [{**cookie[0],"domain":"linux.do"}]
+    assert post(web,"/accounts",{"name":"foreign-cookie", "site_key":"anyrouter","auth_type":"session","cookie_input":json.dumps(bad)}).status_code == 422
+
+
+def test_binding_invitation_discovers_identity_silently_until_web_approval(web):
+    from checkin_app.bot.commands import CommandRouter
+    from checkin_app.bot.models import BotBindingRequestModel
+    assert web.client.post("/binding/invite",data={"platform":"telegram"}).status_code == 403
+    response = post(web,"/binding/invite",{"platform":"telegram"})
+    assert response.status_code == 200 and "保持静默" in response.text and "确认平台用户与会话" in response.text
+    code = re.search(r"data-binding-code>([^<]+)</code>",response.text).group(1)
+    router = CommandRouter(web.accounts,web.checkins,web.sites,web.gate)
+    assert web.client.portal.call(router.handle,"telegram","123","-100","绑定 " + code,"bind-message") is None
+    assert web.gate.get_binding("telegram","123","-100") is None
+    pending = web.client.get("/binding/requests")
+    assert "123" in pending.text and "-100" in pending.text and code not in pending.text
+    with web.factory() as session:
+        candidate = session.exec(select(BotBindingRequestModel).where(BotBindingRequestModel.status == "pending")).one()
+        assert candidate.code_hash is None
+        identifier = candidate.id
+    approved = post(web,f"/binding/requests/{identifier}/approve")
+    assert approved.status_code == 200 and "确认绑定" in approved.text
+    binding = web.gate.get_binding("telegram","123","-100")
+    assert binding is not None and binding.is_admin is False
+    assert web.gate.get_binding("telegram","123","other-chat") is None
+    assert post(web,f"/binding/requests/{identifier}/approve",{"is_admin":"true"}).status_code in {404,422}
+    assert web.gate.get_binding("telegram","123","-100").is_admin is False
+    web.client.portal.call(router.stop)
+
+
+@pytest.mark.parametrize("state,feedback", [("already_running", "正在执行中"), ("manual_hold", "需人工处理"), ("paused", "已暂停"), ("disabled", "已暂停"), ("site_disabled", "已停用")])
 def test_trigger_special_results_are_visible(web, state, feedback):
     identifier = add(web)["id"]
-    web.checkin_spy.trigger_checkin.return_value = state
+    web.checkins.runner.execute = AsyncMock(return_value=state)
     response = post(web, f"/accounts/{identifier}/trigger")
-    assert response.status_code == 200 and feedback in response.text
+    assert response.status_code == 202
+    web.client.portal.call(web.checkins.wait_batch, response.headers["location"].split("/")[-1])
+    progress = web.client.get(response.headers["location"])
+    assert progress.status_code == 200 and feedback in progress.text
+    web.checkin_spy.trigger_checkin.assert_not_awaited()
 
 
 def test_service_errors_have_safe_htmx_feedback_and_no_exception_text(web, caplog):
@@ -442,9 +596,17 @@ def test_trigger_all_filters_site_paused_and_manual_hold_and_renders_summary(web
     page = web.client.get("/accounts")
     assert "全部立即签到" in page.text and "hx-disabled-elt=" in page.text and "正在执行全部签到" in page.text
     response = post(web, "/accounts/trigger-all", {"site_key": "agentrouter"})
-    assert response.status_code == 200 and "批量签到已完成：共 1 个账号" in response.text
-    assert 'id="account-row-' in response.text and "<html" not in response.text and PRIVATE not in response.text
-    web.checkin_spy.trigger_all.assert_called_once_with(site_key="agentrouter", trigger="manual")
+    assert response.status_code == 202 and "批量签到已受理：共 1 个账号" in response.text
+    assert 'id="batch-progress"' in response.text and '<tr' not in response.text and "<html" not in response.text and PRIVATE not in response.text
+    submitted = web.checkin_spy.submit_batch.call_args.kwargs
+    assert submitted["site_key"] == "agentrouter" and submitted["trigger"] == "manual"
+    assert len(submitted["request_id"]) == 32
+    web.checkin_spy.trigger_all.assert_not_called()
+    job_id = response.headers["location"].split("/")[-1]
+    final = web.client.portal.call(web.checkins.wait_batch, job_id)
+    assert final["completed"] == 1 and final["status"] == "completed"
+    progress = web.client.get(response.headers["location"])
+    assert "签到任务已完成" in progress.text
     web.provider.assert_awaited_once()
     assert web.checkins.get_run_history(first)[0]["trigger"] == "manual"
 
@@ -452,7 +614,9 @@ def test_trigger_all_filters_site_paused_and_manual_hold_and_renders_summary(web
 def test_trigger_all_without_accounts_has_safe_empty_summary(web):
     response = post(web, "/accounts/trigger-all")
     assert response.status_code == 200 and "没有可执行的账号" in response.text
-    web.checkin_spy.trigger_all.assert_called_once_with(site_key=None, trigger="manual")
+    web.checkin_spy.submit_batch.assert_called_once()
+    assert web.checkin_spy.submit_batch.call_args.kwargs["site_key"] is None
+    web.checkin_spy.trigger_all.assert_not_called()
 
 
 def test_corrupt_credentials_recover_from_web_with_explicit_proxy_clear(web):

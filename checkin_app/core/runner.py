@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import uuid
 import weakref
@@ -70,6 +71,17 @@ def _safe(value: Any, secrets: list[str]) -> Any:
     if value is None or isinstance(value, (int, float, bool)):
         return value
     return "[unavailable]"
+
+
+def _reward_amount(value: Any) -> float | None:
+    """Only finite non-negative numbers can constitute confirmed reward."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        amount = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
 
 
 class ExecutionPersistenceError(RuntimeError):
@@ -295,7 +307,6 @@ class CheckinRunner:
                 outcome.verification.reward_confirmed = None
             outcome.verification.business_date = evidence_day
             today = evidence_day
-            already_counted = bool(today and account.last_success_date == today)
             account.last_run_at = finished
             account.last_status = outcome.status.value
             account.updated_at = finished
@@ -328,10 +339,30 @@ class CheckinRunner:
                 account.api_user = updated_session.api_user
             account.claim_token = account.claimed_at = account.running_until = None
             account.execution_phase = account.execution_trigger = account.execution_version = account.execution_started_at = None
-            reward = outcome.verification.reward_confirmed
-            # D-05: a balance delta is never treated as reward. [DECISION] avoid
-            # counting an explicit manual ALREADY confirmation twice on one date.
-            confirmed_reward = float(reward or 0) if outcome.status.is_ok and not already_counted else 0.0
+            reward = _reward_amount(outcome.verification.reward_confirmed)
+            outcome.verification.reward_confirmed = reward
+            confirmed_reward = 0.0
+            if outcome.status.is_ok and reward is not None:
+                # D-05: success suppresses automatic retries, not later evidence.
+                # Under the same writer lock, credit only the daily amount not
+                # already committed for this account/site/business date. Prior
+                # unknown/zero confirmations consume no credit; corrections can
+                # increase the cumulative amount but never undo an earlier credit.
+                credited = session.exec(select(RunLogModel.reward).where(
+                    RunLogModel.account_id == account_id,
+                    RunLogModel.site_key == spec.key,
+                    RunLogModel.business_date == today,
+                    RunLogModel.status.in_((CheckinStatus.SUCCESS.value, CheckinStatus.ALREADY.value)),
+                )).all()
+                try:
+                    already_counted = math.fsum(
+                        amount for value in credited if (amount := _reward_amount(value)) is not None
+                    )
+                except OverflowError:
+                    # Non-negative historical credits can overflow only above
+                    # every finite incoming amount: no further credit is due.
+                    already_counted = math.inf
+                confirmed_reward = max(0.0, reward - already_counted)
             evidence = asdict(outcome.verification)
             evidence["write_timeout"] = bool(outcome.extra.get("write_timeout"))
             evidence["write_uncertain"] = bool(outcome.extra.get("write_uncertain") or outcome.verification.write_uncertain)
@@ -358,7 +389,8 @@ class CheckinRunner:
                 "needs_relogin": outcome.status == CheckinStatus.MANUAL_REQUIRED,
                 "message": outcome.message, "masked_message": outcome.message, "trigger": trigger,
                 "domain_used": outcome.domain_used, "balance_before": run.balance_before, "balance_after": run.balance_after,
-                "reward": confirmed_reward, "balance_delta": outcome.balance_delta, "usage": outcome.usage,
+                "reward": confirmed_reward, "reward_known": evidence.get("reward_confirmed") is not None,
+                "balance_delta": outcome.balance_delta, "usage": outcome.usage,
                 "evidence": evidence, "traces": run.traces,
                 "started_at": started.isoformat(), "finished_at": finished.isoformat(),
             }
@@ -484,6 +516,7 @@ class CheckinRunner:
                     try:
                         payload, previous = self._persist(account_id, token, trigger, spec, started, public, raw, updated_session, credential_version=credential_version, provider_started=provider_started)
                         persisted = True
+                        public.extra = {**public.extra, "run_id": payload["run_id"]}
                     except ClaimLostError:
                         raise
                     except Exception:

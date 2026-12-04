@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -13,6 +14,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from checkin_app.providers.browser_fallback import (
+    BrowserChallengeRequest, BrowserChallengeSolver, KNOWN_CHALLENGE_COOKIES,
+    is_challenge_cookie, looks_like_browser_challenge, requires_human_verification,
+    validate_browser_result,
+)
 from checkin_app.providers.session_codec import redact, redact_url
 from checkin_app.providers.types import HttpTrace, SiteSpec
 from checkin_app.providers.waf.acw import COOKIE_NAME, challenge_cache, looks_like_challenge, solve, solve_via_node
@@ -58,6 +64,8 @@ class ScopedCookie:
     secure: bool = True
     host_only: bool = True
     expires: float | None = None
+    http_only: bool = False
+    same_site: str | None = None
 
 
 def _origin(url: str) -> str:
@@ -103,6 +111,8 @@ class AsyncSiteClient:
         retries: int = 2,
         backoff: float = 1.0,
         use_httpx: bool = False,
+        browser_fallback: BrowserChallengeSolver | None = None,
+        browser_timeout: float = 20.0,
     ) -> None:
         self.site = site
         self.base_url = site.base_url.rstrip("/")
@@ -116,6 +126,13 @@ class AsyncSiteClient:
         self._secrets: set[str] = set()
         self._bearer_token: str | None = None
         self._closed = False
+        if isinstance(browser_timeout, bool) or not isinstance(browser_timeout, (int, float)) or not math.isfinite(browser_timeout) or not 0 < browser_timeout <= 60:
+            raise ValueError("Browser WAF timeout must be between 0 and 60 seconds")
+        self.browser_fallback, self.browser_timeout = browser_fallback, float(browser_timeout)
+        self._browser_attempted = False
+        self._browser_lock = asyncio.Lock()
+        self._write_submitted = False
+        self._human_challenge_seen = False
         if client is not None:
             self.client = client
             self.backend = "httpx" if isinstance(client, httpx.AsyncClient) else "curl"
@@ -190,12 +207,39 @@ class AsyncSiteClient:
                 path = str(attrs.get("path") or "/")
                 if not path.startswith("/"):
                     path = "/"
-                cookie = ScopedCookie(name, value, cookie_domain, path, bool(attrs.get("secure", urlsplit(target).scheme == "https")), bool(attrs.get("host_only", not domain)))
-                self._cookies[(cookie.name, cookie.domain, cookie.path)] = cookie
+                expires: float | None = None
+                try:
+                    if attrs.get("max-age") is not None:
+                        if isinstance(attrs["max-age"], bool):
+                            raise ValueError
+                        expires = time.time() + int(attrs["max-age"])
+                    elif attrs.get("expires") is not None:
+                        raw_expiry = attrs["expires"]
+                        if isinstance(raw_expiry, bool):
+                            raise ValueError
+                        if isinstance(raw_expiry, (int, float)):
+                            expires = None if raw_expiry == -1 else float(raw_expiry)
+                        elif isinstance(raw_expiry, str):
+                            expires = parsedate_to_datetime(raw_expiry).timestamp()
+                        else:
+                            raise ValueError
+                    if expires is not None and not math.isfinite(expires):
+                        raise ValueError
+                except (TypeError, ValueError, OverflowError, OSError):
+                    raise ValueError("Cookie 过期时间不合法") from None
+                key = (name, cookie_domain, path)
+                if expires is not None and expires <= time.time():
+                    self._cookies.pop(key, None)
+                    continue
+                cookie = ScopedCookie(name, value, cookie_domain, path,
+                                      bool(attrs.get("secure", urlsplit(target).scheme == "https")),
+                                      bool(attrs.get("host_only", not domain)), expires,
+                                      bool(attrs.get("httponly", False)), attrs.get("samesite") or None)
+                self._cookies[key] = cookie
 
     def clear_cookies(self, *, keep_waf: bool = False) -> None:
         """D-10：清除旧认证上下文，必要时仅保留非账号 WAF Cookie。"""
-        self._cookies = {key: cookie for key, cookie in self._cookies.items() if keep_waf and cookie.name in self.site.waf_cookie_names}
+        self._cookies = {key: cookie for key, cookie in self._cookies.items() if keep_waf and is_challenge_cookie(cookie.name, self.site.waf_cookie_names)}
         self._bearer_token = None
         if hasattr(self.client, "cookies"):
             self.client.cookies.clear()
@@ -220,8 +264,18 @@ class AsyncSiteClient:
         return {cookie.name: cookie.value for cookie in reversed(selected)}
 
     def dump_cookie_attributes(self) -> dict[str, dict[str, Any]]:
-        """D-03：滚动会话写回时保留 domain/path/secure/host_only。"""
-        return {cookie.name: {"domain": cookie.domain, "path": cookie.path, "secure": cookie.secure, "host_only": cookie.host_only} for cookie in reversed(self._applicable_cookies(self.base_url + self.site.user_info_path))}
+        """D-03：滚动会话写回时保留 scope、expires 与浏览器安全属性。"""
+        attributes = {}
+        for cookie in reversed(self._applicable_cookies(self.base_url + self.site.user_info_path)):
+            attrs = {"domain": cookie.domain, "path": cookie.path, "secure": cookie.secure, "host_only": cookie.host_only}
+            if cookie.expires is not None:
+                attrs["expires"] = cookie.expires
+            if cookie.http_only:
+                attrs["httponly"] = True
+            if cookie.same_site:
+                attrs["samesite"] = cookie.same_site
+            attributes[cookie.name] = attrs
+        return attributes
 
     def _receive_cookies(self, response: Any, url: str) -> None:
         getter = getattr(response.headers, "get_list", None) or getattr(response.headers, "getlist", None)
@@ -251,7 +305,9 @@ class AsyncSiteClient:
                 if expires is not None and expires <= time.time():
                     self._cookies.pop(key, None)
                 else:
-                    self._cookies[key] = ScopedCookie(name, morsel.value, domain, path, bool(morsel["secure"]), not bool(morsel["domain"]), expires)
+                    self._cookies[key] = ScopedCookie(name, morsel.value, domain, path, bool(morsel["secure"]),
+                                                     not bool(morsel["domain"]), expires,
+                                                     bool(morsel["httponly"]), morsel["samesite"] or None)
 
     async def _send(self, method: str, url: str, *, api_user: str | None, headers: dict[str, str] | None, json: Any, data: Any, params: Any, idempotent: bool) -> Any:
         """D-03/D-06：单次网络交换，先记录脱敏 Trace，绝不在后端隐式重试。"""
@@ -271,6 +327,8 @@ class AsyncSiteClient:
         # D-03：禁止后端 CookieJar 添加超出本层 domain/path 筛选的隐式 Cookie。
         if hasattr(self.client, "cookies"):
             self.client.cookies.clear()
+        if not idempotent:
+            self._write_submitted = True
         start = time.perf_counter()
         trace = HttpTrace(method, redact_url(url, self._secrets), None, 0)
         try:
@@ -314,6 +372,8 @@ class AsyncSiteClient:
         idempotent: bool | None = None,
     ) -> Any:
         """D-06：只有 GET 可重试/切备域/解挑战；POST 无论 429 或超时都不重发。"""
+        if self._browser_lock.locked():
+            raise ChallengeError("浏览器 WAF 准备期间禁止并行账户请求，请稍后人工核验")
         verb = method.upper()
         if isinstance(json, dict):
             # 登记所有字符串可以覆盖站点将用户名/密码原样写入错误页面的情况（D-07）。
@@ -333,7 +393,7 @@ class AsyncSiteClient:
         while True:
             actual_origin = self._check_origin(url)
             host = urlsplit(url).netloc
-            cached = challenge_cache.get(host, self.proxy) if self.site.needs_waf else None
+            cached = self._cached_challenge(host) if self.site.needs_waf else None
             if cached and challenge_count == 0:
                 self.set_cookies(cached, origin=actual_origin)
             try:
@@ -370,7 +430,10 @@ class AsyncSiteClient:
                     continue
                 # [DECISION] 即使站内 307/308 也不重发写请求，交由适配器明确判定。
                 return response
-            if looks_like_challenge(response.text) and handle_waf:
+            if (looks_like_challenge(response.text) or looks_like_browser_challenge(response.text)) and handle_waf:
+                if requires_human_verification(response.text):
+                    self._human_challenge_seen = True
+                    raise ChallengeError("站点要求人机验证码，请在浏览器人工处理")
                 if not can_retry:
                     raise ChallengeError("D-06：写请求被 WAF 拦截，禁止自动重发")
                 if challenge_count >= 2:
@@ -384,7 +447,7 @@ class AsyncSiteClient:
             if challenge_trace is not None and 200 <= response.status_code < 400:
                 self.traces[challenge_trace].waf_solved = True
                 self.traces[challenge_trace].note += "; accepted"
-                got = {name: value for name, value in self.dump_cookies().items() if name in self.site.waf_cookie_names or name == COOKIE_NAME}
+                got = self._cacheable_challenge(actual_origin)
                 challenge_cache.put(host, self.proxy, got)
             if response.status_code == 429 and can_retry and retry_count < max_retries:
                 self.traces[-1].note = "D-06 GET 429 backoff"
@@ -393,23 +456,107 @@ class AsyncSiteClient:
                 continue
             return response
 
+    def _cached_challenge(self, host: str) -> dict[str, str] | None:
+        cached = challenge_cache.get(host, self.proxy)
+        if cached is None:
+            return None
+        safe = {name: value for name, value in cached.items()
+                if is_challenge_cookie(name, self.site.waf_cookie_names) and isinstance(value, str)
+                and not any(char in value for char in ("\r", "\n", ";"))}
+        if cached and not safe:
+            challenge_cache.invalidate(host, self.proxy)
+            return None
+        return safe
+
+    def _cacheable_challenge(self, origin: str) -> dict[str, str]:
+        # A flat host/proxy cache cannot preserve /api-only paths or expiry.
+        # Cache only root, non-expiring challenge cookies, and narrow domains to
+        # the current host when restoring. Never widen a received Cookie scope.
+        return {cookie.name: cookie.value for cookie in self._applicable_cookies(origin + "/")
+                if cookie.path == "/" and cookie.expires is None
+                and is_challenge_cookie(cookie.name, self.site.waf_cookie_names)}
+
+    async def _prepare_browser_waf(self) -> dict[str, str]:
+        """One opt-in public preparation attempt; never entered after a write."""
+        async with self._browser_lock:
+            origin = self._check_origin(self.base_url)
+            if (self.browser_fallback is None or self._browser_attempted or self._write_submitted
+                    or self._human_challenge_seen or urlsplit(origin).scheme != "https"):
+                raise ChallengeError("浏览器 WAF 兜底未启用或不满足安全准备条件，请人工处理")
+            self._browser_attempted = True
+            allowed = tuple(sorted(name for name in (*KNOWN_CHALLENGE_COOKIES, *self.site.waf_cookie_names)
+                                   if is_challenge_cookie(name, self.site.waf_cookie_names)))
+            request = BrowserChallengeRequest(origin, allowed, self.browser_timeout, self.proxy)
+            try:
+                result = await asyncio.wait_for(self.browser_fallback.solve(request), self.browser_timeout)
+                candidates = validate_browser_result(request, result)
+            except Exception:
+                # The adapter may echo a Cookie or proxy credential in errors.
+                raise ChallengeError("浏览器 WAF 兜底未完成或返回结果不合法，请人工处理") from None
+
+            # Validate with a public GET containing only challenge cookies.
+            # The browser never receives the account session/Bearer/API user.
+            previous, bearer = self._cookies, self._bearer_token
+            self._cookies = {key: cookie for key, cookie in previous.items()
+                             if is_challenge_cookie(cookie.name, self.site.waf_cookie_names)}
+            self._bearer_token = None
+            accepted = None
+            try:
+                for cookie in candidates:
+                    scoped = ScopedCookie(cookie.name, cookie.value, cookie.domain.lower().lstrip("."),
+                                          cookie.path, cookie.secure, cookie.host_only, cookie.expires)
+                    self.register_secrets(cookie.value)
+                    self._cookies[(scoped.name, scoped.domain, scoped.path)] = scoped
+                response = await asyncio.wait_for(
+                    self._send("GET", origin + "/", api_user=None,
+                               headers={"Accept": "text/html"}, json=None, data=None,
+                               params=None, idempotent=True), self.browser_timeout)
+                if (not 200 <= response.status_code < 300 or looks_like_challenge(response.text)
+                        or looks_like_browser_challenge(response.text)):
+                    raise ChallengeError("浏览器挑战 Cookie 未被站点认可")
+                accepted = {key: cookie for key, cookie in self._cookies.items()
+                            if is_challenge_cookie(cookie.name, self.site.waf_cookie_names)}
+                self.traces[-1].waf_solved = True
+                self.traces[-1].note = "browser public GET; accepted"
+            except (TransportError, ValueError, asyncio.TimeoutError):
+                raise ChallengeError("浏览器 WAF 只读验证失败，请人工处理") from None
+            finally:
+                self._cookies, self._bearer_token = previous, bearer
+                if hasattr(self.client, "cookies"):
+                    self.client.cookies.clear()
+            if accepted is not None:
+                self._cookies.update(accepted)
+            got = self._cacheable_challenge(origin)
+            if got:
+                challenge_cache.put(urlsplit(origin).netloc, self.proxy, got)
+            else:
+                challenge_cache.invalidate(urlsplit(origin).netloc, self.proxy)
+            return {cookie.name: cookie.value for cookie in self._applicable_cookies(origin + "/")
+                    if is_challenge_cookie(cookie.name, self.site.waf_cookie_names)}
+
     async def ensure_waf(self, *, force: bool = False) -> dict[str, str]:
-        """D-03/D-06：在写操作之前用幂等 GET 准备挑战 Cookie。"""
+        """D-03/D-06: prepare with GET, optional isolated browser before writes."""
         if not self.site.needs_waf and not force:
             return {}
         host = urlsplit(self.base_url).netloc
         if force:
             challenge_cache.invalidate(host, self.proxy)
-        cached = challenge_cache.get(host, self.proxy)
+        cached = self._cached_challenge(host)
         if cached is not None and not force:
             self.set_cookies(cached, origin=self.base_url)
             return cached
-        response = await self.request("GET", "/", headers={"Accept": "text/html"})
-        if not 200 <= response.status_code < 300 or looks_like_challenge(response.text):
+        try:
+            response = await self.request("GET", "/", headers={"Accept": "text/html"})
+            if (not 200 <= response.status_code < 300 or looks_like_challenge(response.text)
+                    or looks_like_browser_challenge(response.text)):
+                raise ChallengeError("WAF 准备请求未被站点认可")
+        except ChallengeError:
             challenge_cache.invalidate(urlsplit(self.base_url).netloc, self.proxy)
             self._cookies = {key: cookie for key, cookie in self._cookies.items() if cookie.name != COOKIE_NAME}
-            raise ChallengeError("WAF 准备请求未被站点认可")
-        got = {name: value for name, value in self.dump_cookies().items() if name in self.site.waf_cookie_names or name == COOKIE_NAME}
+            if self.browser_fallback is None:
+                raise
+            return await self._prepare_browser_waf()
+        got = self._cacheable_challenge(self.base_url)
         challenge_cache.put(urlsplit(self.base_url).netloc, self.proxy, got)
         return got
 

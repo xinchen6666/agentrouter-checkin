@@ -7,6 +7,7 @@ import logging
 import threading
 from typing import Any
 
+from checkin_app.bot.commands import dispatch_reply, router_lifecycle
 from checkin_app.notify.feishu_app import FeishuAppSender, build_ws_client
 
 _LOG = logging.getLogger(__name__)
@@ -34,9 +35,10 @@ class FeishuBotService:
         try:
             if self._stopping:
                 return
-            reply = await self.router.handle("feishu", open_id, chat_id, text, message_id)
-            if reply:
-                await self.sender.send_text(chat_id=chat_id, text=reply)
+            async def reply(text):
+                if not self._stopping:
+                    await self.sender.send_text(chat_id=chat_id, text=text)
+            await dispatch_reply(self.router, "feishu", open_id, chat_id, text, message_id, reply)
         except Exception:
             # A malformed command or failed reply never ends the SDK connection.
             _LOG.warning("飞书单条命令处理失败")
@@ -53,6 +55,7 @@ class FeishuBotService:
         if not _SDK_OWNER.acquire(blocking=False):
             raise RuntimeError("飞书长连接已在运行")
         self._stopping = False
+        await router_lifecycle(self.router, "start", "feishu")
         try:
             self._client = self.ws_factory(self._app_id, self._app_secret, self._on_message)
         except Exception:
@@ -136,5 +139,6 @@ class FeishuBotService:
         for task in messages:
             task.cancel()
         await asyncio.gather(*messages, return_exceptions=True)
+        await router_lifecycle(self.router, "stop", "feishu")
         if self._owns_sender:
             await self.sender.aclose()

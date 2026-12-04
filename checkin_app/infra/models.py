@@ -79,6 +79,7 @@ class AccountModel(SQLModel, table=True):
     enabled: bool = True
     cron_expr: str = "0 1 * * *"
     jitter_seconds: int = 1800
+    # Reserved legacy field; scheduling/display intentionally use the site's IANA timezone.
     timezone: str | None = None
     next_run_at: datetime | None = Field(default=None, index=True)
     last_run_at: datetime | None = None
@@ -137,7 +138,7 @@ class NotifyChannelModel(SQLModel, table=True):
     name: str = ""
     kind: str
     enabled: bool = True
-    strategy: str = "fail_only"
+    strategy: str = "always"
     secret_cipher: bytes | None = Field(default=None, sa_column=Column(LargeBinary))
     config: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     created_at: datetime = Field(default_factory=utcnow)
@@ -187,6 +188,7 @@ class NotificationOutboxModel(SQLModel, table=True):
     last_error: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     sent_at: datetime | None = None
+    last_attempt_at: datetime | None = None
     next_retry_at: datetime | None = None
 
 

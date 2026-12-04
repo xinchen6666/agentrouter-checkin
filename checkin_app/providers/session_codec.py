@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import re
 import shlex
 from collections.abc import Iterable, Mapping
@@ -129,11 +130,92 @@ def parse_curl(command: str) -> SessionState:
     )
 
 
+def parse_cookie_json(raw: str) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
+    """Chrome/EditThisCookie/Cookie-Editor arrays and Playwright wrappers.
+
+    The session contract has one value per name. Conflicting same-name scopes
+    must be rejected instead of broadening one cookie or guessing which wins.
+    JSON is data only: no filesystem, shell, localStorage or scripts are read.
+    """
+    try:
+        document = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError("Cookie JSON 格式无效") from None
+    if isinstance(document, dict) and "cookies" in document:
+        document = document["cookies"]
+    if isinstance(document, dict) and all(isinstance(value, str) for value in document.values()):
+        document = [{"name": name, "value": value} for name, value in document.items()]
+    if not isinstance(document, list) or len(document) > 256:
+        raise ValueError("Cookie JSON 必须是 Cookie 数组或 cookies 包装对象")
+    cookies, attributes = {}, {}
+    for item in document:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("value"), str):
+            raise ValueError("Cookie JSON 的 name/value 必须为字符串")
+        name, value = item["name"], item["value"]
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) or any(character in value for character in ("\r", "\n", ";", "\x00")):
+            raise ValueError("Cookie JSON 包含非法名称或分隔符")
+        attrs = {}
+        for source, target in (("domain", "domain"), ("path", "path"), ("sameSite", "samesite"), ("same_site", "samesite")):
+            if source in item:
+                text = item[source]
+                if not isinstance(text, str) or any(ord(char) < 32 or ord(char) == 127 for char in text):
+                    raise ValueError("Cookie JSON 作用域字段无效")
+                attrs[target] = text
+        if "path" in attrs and not attrs["path"].startswith("/"):
+            raise ValueError("Cookie JSON path 必须是绝对路径")
+        for source, target in (("secure", "secure"), ("httpOnly", "httponly"), ("http_only", "httponly"), ("hostOnly", "host_only"), ("host_only", "host_only")):
+            if source in item:
+                if not isinstance(item[source], bool):
+                    raise ValueError("Cookie JSON 布尔属性无效")
+                attrs[target] = item[source]
+        if attrs.get("domain") and "host_only" not in attrs:
+            attrs["host_only"] = not attrs["domain"].startswith(".")
+        for source in ("expirationDate", "expires", "expiry", "expiration_date"):
+            if source in item:
+                expiry = item[source]
+                if isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry):
+                    raise ValueError("Cookie JSON 过期时间无效")
+                if expiry >= 0:  # Playwright -1 denotes a session cookie.
+                    attrs["expires"] = float(expiry)
+                break
+        if name in cookies and (cookies[name] != value or attributes[name] != attrs):
+            raise ValueError("同名 Cookie 存在多个值或作用域，请仅导出目标站点所需 Cookie")
+        cookies[name], attributes[name] = value, attrs
+    return cookies, attributes
+
+
+def validate_cookie_scopes(cookies: dict[str, str], attributes: dict[str, dict[str, Any]], trusted_origins: tuple[str, ...]) -> None:
+    """Reject third-party/ambiguous imports before they reach encrypted storage."""
+    hosts = {urlsplit(origin).hostname for origin in trusted_origins}
+    for name, value in cookies.items():
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name) or any(char in value for char in ("\r", "\n", ";", "\x00")):
+            raise ValueError("Invalid Cookie name or value")
+        attrs = attributes.get(name, {})
+        domain = str(attrs.get("domain", "")).lower().lstrip(".")
+        if domain:
+            # A deliberately exported parent-domain cookie is allowed only if
+            # that DNS parent has at least two labels and scopes a trusted host.
+            # Host-only cookies must match exactly; no silent scope promotion.
+            if ("." not in domain or any(char.isspace() for char in domain)
+                    or not any(host == domain or (not attrs.get("host_only", False) and host and host.endswith("." + domain)) for host in hosts)):
+                raise ValueError("Cookie domain does not belong to the configured site")
+        if "path" in attrs and (not isinstance(attrs["path"], str) or not attrs["path"].startswith("/")
+                                or any(ord(char) < 32 for char in attrs["path"])):
+            raise ValueError("Invalid Cookie path")
+        for key in ("secure", "host_only", "httponly"):
+            if key in attrs and not isinstance(attrs[key], bool):
+                raise ValueError("Invalid Cookie attribute")
+        if "expires" in attrs and isinstance(attrs["expires"], (int, float)) and not math.isfinite(attrs["expires"]):
+            raise ValueError("Invalid Cookie expiry")
+
+
 def parse_session_input(raw: str) -> SessionState:
-    """自动识别 curl 或 Cookie 头；D-03 的作用域随会话保留。"""
+    """Recognize headers, cURL and common browser JSON without executing input."""
+    if not isinstance(raw, str) or len(raw) > 32768:
+        raise ValueError("会话导入内容无效或过大")
     if re.match(r"^\s*curl(?:\s|$)", raw, re.I):
         return parse_curl(raw)
-    cookies, attributes = parse_cookie_input(raw)
+    cookies, attributes = parse_cookie_json(raw) if raw.lstrip().startswith(("[", "{")) else parse_cookie_input(raw)
     return SessionState(
         cookies=cookies,
         cookie_attributes=attributes,

@@ -36,7 +36,7 @@ PY
 
 ```dotenv
 PUBLIC_BASE_URL=https://checkin.example.com
-NOTIFY_STRATEGY=fail_only
+NOTIFY_STRATEGY=always
 ```
 
 ### 2.2 构建与启动服务
@@ -96,6 +96,23 @@ curl -fsS http://127.0.0.1:8000/healthz
      sudo nginx -t && sudo systemctl reload nginx
      ```
 
+### 3.1 前端资源与升级验收
+
+- 随应用打包的 [模板](../checkin_app/web/templates/) 与 [静态资源](../checkin_app/web/static/) 没有独立前端构建步骤；修改工作树不会更新已安装的 wheel 或正在运行的旧镜像。升级须重新构建/安装应用并在允许的维护窗口重启，本文步骤不会代替备份与单实例约束。
+- CSS、JavaScript 与 favicon URL 使用内容 SHA256 前 20 位作为 `?v=`。仅鉴权成功、真实静态文件且版本唯一匹配的 `GET/HEAD` 成功响应可使用 `private, max-age=31536000, immutable`；无版本、错误版本、重复版本、HTML 与错误响应均保持 `no-store`。不要改成公共 CDN 缓存，也不要给 `/static` 配独立的免鉴权 alias/location。
+- 应用仅对 CSS/JavaScript 静态响应启用 gzip；[Nginx 示例](../deploy/nginx.conf) 将 gzip 限制在 `/static/` 位置，保留 `Vary: Accept-Encoding`。包含 CSRF、绑定码与业务数据的 HTML/JSON 明确关闭压缩。静态响应不刷新 CSRF Cookie；页面与操作仍沿用原有鉴权、CSRF、Origin 与 CSP 校验。
+- 管理台提供“跟随系统 / 浅色 / 深色”配色；只在浏览器本地保存配色选项。存储受限时仍可切换，无 JavaScript 时默认跟随系统；减少动态效果的系统偏好也会生效。
+- 升级后在浏览器网络面板核对资源版本、缓存策略、CSS/JS gzip 与无 CSP 报错；用键盘检查跳到主要内容、认证方式切换、编辑/历史片段焦点及危险操作确认。取消或 Esc 不应发送操作，确认仅发送原操作一次；批次自动轮询不应抢走正在使用的焦点。
+
+开发验收可使用 [浏览器测试入口](../tests/test_web_frontend.py) 与 [Chromium 检查脚本](../tests/frontend/browser-smoke.cjs)。Playwright/Chromium 使用项目外的独立安装，不新增生产依赖；所有页面来自临时数据库的真实 SSR 渲染，所有浏览器写请求均被拦截，不执行真实签到、通知或删除：
+
+```bash
+CHECKIN_PLAYWRIGHT_MODULE=/absolute/path/to/external/node_modules/playwright \
+  .venv/bin/python -m pytest -q -s tests/test_web_frontend.py::test_frontend_browser_smoke
+```
+
+必要时可通过 `CHECKIN_CHROMIUM_EXECUTABLE` 指定可执行文件，通过 `CHECKIN_BROWSER_OUTPUT_DIR` 指定截图目录。未设置 Playwright 路径时只跳过这项可选浏览器检查；离线 [JavaScript 行为测试](../tests/frontend/behaviour.test.cjs) 仍由常规测试执行。
+
 ---
 
 ## 4. 上线前连通性探针（Stage 0）
@@ -110,9 +127,19 @@ docker compose exec -T checkin python /app/scripts/verify_links.py --public-only
 - 若目标机房直连受阻，可在 Web 管理台 **站点** 页面或 **账号** 页面配置 `http(s)://` 或 `socks5(h)://` 代理（账号级代理优先于站点级代理，所有代理认证信息均由 `SecretBox` 加密存储）。
 - 仅在需要单次真实验证时，通过临时环境变量配合 `--live` 显式运行一次，验证通过后立即清理终端环境。
 
+部署或升级完成后，再运行一次只读一体体检（离线环境可加 `--skip-network`）：
+
+```bash
+docker compose exec -T checkin python -m checkin_app doctor --json
+```
+
+它固定只读（不登录、不写库、不触发签到），覆盖 `.env` 可解析性、SQLite 完整性与 schema 版本、`credential.key` 权限/属主/与数据库的配对抽样、站点公开可达性分类（网络 / TLS / 超时 / 403 / WAF / 5xx）以及站点 `quota_per_unit` 与本地配置的漂移；退出码 `0/1/2` 分别表示正常、告警、需处理。
+
 ---
 
 ## 5. 飞书与 Telegram 双向配置
+
+逐步操作、当前域名入口、免查 ID 的绑定、Telegram 群隐私模式与排错见[飞书与 Telegram 机器人配置教程](BOT_SETUP.md)。
 
 ### 5.1 飞书自建应用（推荐，免公网暴露回调端口）
 1. 登录飞书开放平台创建企业自建应用，开启 **机器人** 能力。
@@ -121,9 +148,18 @@ docker compose exec -T checkin python /app/scripts/verify_links.py --public-only
 4. 在 `.env` 中填入 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`（如需主动推送通知，同时填写目标 `FEISHU_CHAT_ID` 或 `FEISHU_OPEN_ID`），执行 `docker compose up -d` 重启生效。
 
 ### 5.2 身份绑定与权限控制
-1. 打开 Web 管理台 **Bot 绑定** 页面，选择平台并填入用户的飞书 `open_id`（或 Telegram `user_id`），点击生成绑定码（10 分钟有效，一次性使用）。
-2. 在下方消费表单填入该绑定码与目标会话 `chat_id`；如需允许该身份在聊天里触发 `/签到`、`/暂停`、`/恢复`，勾选 **授予管理员控制权限**。
-3. 未绑定或已停用的身份发送任何消息均保持静默不响应；所有账号凭据与身份信息更新只能在 Web 管理台操作，Bot 永不接收凭据。
+1. 打开 Web **Bot 绑定** 页面，选择平台生成 10 分钟一次性身份发现码，不必预先查找用户 ID。
+2. 在本人的预期私聊/群发送 `绑定 <发现码>`（飞书群可 @机器人）。Bot 只静默记录候选身份，不回复、不授予权限。
+3. 回 Web 刷新候选列表，核对平台用户与会话后明确批准，默认只读；需要聊天签到/暂停/恢复时另选管理员。旧手填 ID 流程保留为高级入口。
+4. 未绑定、已停用或错误会话均静默；凭据只能在 Web 操作。中文命令无需斜杠，例如 `状态`、`余额`、`统计`、`签到 agentrouter`；斜杠命令仍兼容。签到先回复受理，后台完成后汇总，期间查询不被阻塞。最终回复是进程内等待器，重启可能丢失回复，但不会因此重放签到，Web 批次/历史仍可查询。
+
+### 5.3 通知渠道与 Telegram 独立代理
+- Web **通知设置** 可增删、启停渠道，选 `always` / `fail_only` / `on_change`；飞书支持文本与卡片。新渠道与环境默认 `always`，升级不把已有 `fail_only` 渠道改掉。
+- 密钥与代理认证字段只写不读。更新留空保留，清除需要显式选择；并发编辑检测 revision，不用旧表单覆盖新配置。
+- **测试发送只发一次**，不触发签到、不写伪运行记录、不自动重试；若提示结果未确认，请先查目标会话，勿连续点击测试。
+- `TELEGRAM_PROXY_URL=http(s)://...` 或 `socks5(h)://...` 单独配置轮询与环境通知出口，含认证 URL 密文保存。Web 单个 Telegram 通知渠道也可单独设置代理；通知配置不改 Bot 登录身份/轮询代理。Telegram 均不继承账号/站点代理和 `HTTP_PROXY` 等全局变量。
+- 修改账号凭据、站点关联、代理或站点地址/协议时，如该目标还属于活跃批次或执行租约，服务会拒绝修改/删除。先查看批次与运行历史，等待完成或完成中断恢复后再改；不能通过删账号再建同 ID 偷换已受理任务。普通暂停仍可立即阻止未开始的排队项，但不能撤回已提交请求。
+- 环境种子初次创建后，Web 保存即成为权威配置；移除环境变量只禁用仍由环境管理的行。种子以持久渠道 ID 识别，重命名不会双推；Web 删除会写 tombstone，环境变量仍在或恢复后也不会重建。需要再次启用时在 Web 新建渠道。Bot 连接仍按环境凭证单独配置。
 
 ---
 
@@ -157,9 +193,11 @@ chmod 600 "./$snapshot"
 
 ## 7. 生产 7 天验收清单（晋升正式版前核对）
 
-- [ ] `verify_links.py --public-only` 探测主备域名 TLS 与 WAF 状态正常。
-- [ ] AnyRouter（导入本站 Session）与 AgentRouter（邮箱密码）各手动触发一次签到，核对当日 `type=4` 流水时间、额度换算与二次重登退出方法（默认 `GET`，`404/405` 自动回退 `POST`）。
-- [ ] 飞书 / Telegram 收到预期通知卡片，且管理员 `/状态`、`/余额`、`/签到` 指令及重启后消息去重正常。
+- [ ] `verify_links.py --public-only` 与 `python -m checkin_app doctor` 均无失败项；`doctor` 的密钥抽样解密、schema 版本与站点 `quota_per_unit` 漂移检查正常。
+- [ ] AnyRouter（本站 Session）与 AgentRouter（邮箱密码）各显式手动执行一次，核对站点时区今日流水、金额证据、旧会话余额基线与退出方法。AgentRouter 的单次 `type=0` 回查只能认可精确每日签到文案，充值/余额上涨不能作证；不要为验收自动反复登录。
+- [ ] Web 批次立即显示受理与进度，关闭页面后业务仍完成，刷新/相同操作 ID 不重跑；重启中断任务只做记录，不恢复提交。Web 时间明确显示站点时区/偏移，统计账户数不会因重复尝试膨胀。
+- [ ] Web 通知测试只点击一次并确认目标会话；检查默认 `always` 与原有策略、飞书文本/卡片、Telegram 独立代理及环境渠道重命名/删除后无双推。
+- [ ] 飞书 / Telegram 自然中文查询/签到、先受理/后汇总、正确聊天范围、撤权静默和重启持久消息去重正常；身份发现码必须回 Web 明确批准。
 - [ ] 连续观察 7 天定时调度（随机抖动、同站串行间隔、避峰窗口），无误重放、无未预期 `manual_hold` 熔断，并完成一次备份演练。
 
 ---
@@ -173,4 +211,5 @@ chmod 600 "./$snapshot"
 | 点击保存/签到报 `403 请求来源无效，请刷新页面后重试` | `.env` 的 `PUBLIC_BASE_URL` 与浏览器地址栏域名/协议不一致，或 Nginx 漏传 `Host` / `X-Forwarded-Proto` | 确认 `PUBLIC_BASE_URL=https://你的真实域名`（无尾部 `/`），并核对 `deploy/nginx.conf` 中的反代请求头 |
 | 账号状态显示 `人工暂停（manual_hold）` | 上游返回 `401/403`（如 Session 过期、密码变更）、连续 3 次失败，或容器在上游调用途中遭遇硬重启 | 点击账号行的“运行历史”查看诊断详情并核对上游当日流水；在网页更新凭据后点击 **解除人工暂停** |
 | 状态显示 `待核验（unverified）` 且当天不再自动重试 | 签到/登录写请求遇到超时或 `5xx`，且紧随其后的流水查询暂未见到今日 `type=4` 记录 | 这是防重复提交保护；可登录目标站点查看是否已签，若确认未签可在 Web 点击 **立即签到** 手动触发一次 |
+| `doctor` 报 `vault`：密钥与数据库不匹配 | `credential.key` 与数据库不是同一套备份，或误用了新密钥 | 用配对备份同时还原数据库与 `credential.key`；**切勿新建密钥覆盖**，否则历史凭据永久不可读 |
 | 启动报错 `Unable to decrypt` 或拒绝自动创建密钥 | 数据库已有加密凭据，但 `/app/.secrets/credential.key` 丢失或与数据库不匹配 | 恢复与该数据库配对的原始 `credential.key`（权限 `0600`，属主 `10001:10001`）；切勿用无关新密钥强行替换 |

@@ -38,7 +38,7 @@ def handler_for(*, log=None, checked_in=False, quotas=(12_500_000,), login_statu
             quota_index[0] += 1
             return httpx.Response(200, json={"success": True, "data": {"id": 7, "quota": quota, "used_quota": 0}})
         if request.url.path == "/api/log/self":
-            assert request.url.params["type"] == "4"
+            assert request.url.params["type"] in {"4", "0"}
             if log_unavailable:
                 return httpx.Response(503)
             return httpx.Response(200, json={"success": True, "data": {"items": log or []}})
@@ -56,15 +56,16 @@ async def test_yesterday_log_cannot_confirm_today():
 
 
 async def test_logout_before_clean_password_login():
-    # D-10：第一请求必须 logout；登录不能带旧 session，也不能携带旧 api_user。
+    # D-10：只读旧余额后 logout；登录不能带旧 session 或旧 api_user。
     handler, calls = handler_for(log=[today_log()])
     creds = CredentialBundle("password", username="email@example.test", password="private-passphrase", cookies={"session": "old-private"}, api_user="7")
     outcome = await run_checkin(SITE, creds, transport=httpx.MockTransport(handler))
     assert outcome.status == CheckinStatus.SUCCESS
-    assert [request.url.path for request in calls[:2]] == ["/api/user/logout", "/api/user/login"]
+    assert [request.url.path for request in calls[:3]] == ["/api/user/self", "/api/user/logout", "/api/user/login"]
     assert calls[0].headers["cookie"] == "session=old-private"
-    assert "cookie" not in calls[1].headers
-    assert "new-api-user" not in calls[1].headers
+    assert "cookie" not in calls[2].headers
+    assert "new-api-user" not in calls[2].headers
+    assert outcome.balance_before.quota == 25
     assert outcome.updated_session.verified
     assert outcome.updated_session.cookies["session"] == "fresh-private"
 
@@ -81,18 +82,21 @@ async def test_zero_quota_delayed_reread(monkeypatch):
     assert outcome.extra["zero_quota_rechecked"]
 
 
-async def test_zero_quota_stays_unverified_even_with_log(monkeypatch):
-    # D-11：展示故障未解除不判 FAILED，也不伪造余额成功。
+async def test_zero_quota_display_issue_cannot_erase_confirmed_ledger(monkeypatch):
+    # 流水已确认时保留签到成功；余额展示零与确认奖励分开。
     monkeypatch.setattr("checkin_app.providers.agentrouter.asyncio.sleep", AsyncMock())
     handler, calls = handler_for(log=[today_log()], quotas=(0, 0))
     outcome = await run_checkin(SITE, CREDS, transport=httpx.MockTransport(handler))
-    assert outcome.status == CheckinStatus.UNVERIFIED
+    assert outcome.status == CheckinStatus.SUCCESS
+    assert outcome.extra["zero_quota_unresolved"]
+    assert outcome.balance_after.raw_quota == 0
+    assert outcome.verification.reward_confirmed == 25
     assert len([request for request in calls if request.url.path == "/api/user/self"]) == 2
 
 
 @pytest.mark.parametrize("options, expected", [
     ({"log": [today_log()]}, CheckinStatus.SUCCESS),
-    ({"log": [], "checked_in": True}, CheckinStatus.ALREADY),
+    ({"log": [], "checked_in": True}, CheckinStatus.UNVERIFIED),
     ({"log_unavailable": True}, CheckinStatus.UNVERIFIED),
     ({"login_status": 503}, CheckinStatus.UNVERIFIED),
     ({"login_success": False}, CheckinStatus.MANUAL_REQUIRED),
@@ -117,7 +121,8 @@ async def test_login_timeout_queries_log_without_repost():
         return httpx.Response(200, json={"success": True, "data": {"items": []}})
     outcome = await run_checkin(SITE, CREDS, transport=httpx.MockTransport(handler))
     assert outcome.status == CheckinStatus.UNVERIFIED
-    assert [request.url.path for request in calls] == ["/api/user/login", "/api/log/self"]
+    assert [request.url.path for request in calls] == ["/api/user/login", "/api/log/self", "/api/log/self"]
+    assert sum(request.method == "POST" for request in calls) == 1
 
 
 async def test_site_timezone_day_boundary():

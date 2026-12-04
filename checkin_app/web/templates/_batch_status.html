@@ -1,0 +1,41 @@
+<section id="batch-progress" class="panel" role="status"{% if batch_oob %} hx-swap-oob="outerHTML"{% endif %}{% if batch.status in ['queued', 'running'] %} hx-get="/batches/{{ batch.id }}" hx-trigger="load delay:1s, every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="section-heading">
+    <h2>签到任务{{ '已完成' if batch.status == 'completed' else '已中断（不会自动重放）' if batch.status == 'interrupted' else '排队 / 执行中' }}</h2>
+    <span class="badge {{ 'ok' if batch.status == 'completed' else 'warn' }}">{{ batch.completed }} / {{ batch.total }}</span>
+  </div>
+  {% if notice %}
+    <p class="notice" role="status">{{ notice }}</p>
+  {% endif %}
+  <p class="muted">操作编号 <code>{{ batch.id }}</code> · 已完成 {{ batch.completed }} / {{ batch.total }} 个账号。关闭页面不会取消已受理任务；刷新只查询状态，不重发签到。</p>
+  {% if batch.status in ['queued', 'running'] %}
+    <progress value="{{ batch.completed }}" max="{{ batch.total or 1 }}">
+    </progress>
+    <p class="muted">同站点保留随机间隔；不同站点并发运行。页面每 2 秒更新结果。</p>
+  {% endif %}
+  {% set labels = {'paused':'已暂停 / 站点停用', 'disabled':'已暂停', 'site_disabled':'站点已停用', 'already_running':'正在执行中', 'interrupted':'已中断', 'manual_hold':'需人工处理', 'already_checked_in':'当日已签'} %}
+  <div class="badge-row">
+    {% for state, count in batch.counts.items() %}
+      <span class="badge {{ status_tone(state) if state in ['success','already','failed','unverified','manual_required'] else 'warn' if state in ['manual_hold','interrupted'] else '' }}">{{ status_label(state) if state in ['success','already','failed','unverified','manual_required'] else labels.get(state, '待核验') }} {{ count }}</span>
+    {% endfor %}
+  </div>
+  <div class="batch-metrics">
+    <span>确认奖励：{% if batch.reward_known %}${{ '%.2f'|format(batch.reward) }}{% else %}金额未确认{% endif %}（{{ batch.reward_unknown }} 个结果奖励金额未确认）</span>
+    <span>已知余额合计：{% if batch.balance_known %}${{ '%.2f'|format(batch.balance_total) }}{% else %}未知{% endif %}（{{ batch.balance_known }}/{{ batch.completed }} 个已完成账号；余额未知不按 0 推断）</span>
+  </div>
+  <details id="batch-item-details"{% if batch.total == 1 %} open{% endif %}>
+    <summary>账号进度与结果</summary>
+    <ul>
+      {% for item in batch['items'] %}
+        <li>#{{ item.account_id }} · {{ item.site_key }}：{{ {'queued':'排队中','running':'执行中','completed':'已完成','interrupted':'中断，请核验'}.get(item.status, '待核验') }}</li>
+      {% endfor %}
+    </ul>
+    {% for result in batch.results %}
+      <p>#{{ result.account_id }}：{{ result.message }}</p>
+    {% endfor %}
+  </details>
+  {% if batch.status in ['completed','interrupted'] %}
+    <div class="form-actions">
+      <button id="batch-results-refresh" hx-get="/accounts" hx-target="#account-rows" hx-swap="innerHTML" hx-trigger="load, click">刷新账号结果</button>
+    </div>
+  {% endif %}
+</section>

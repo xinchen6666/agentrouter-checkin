@@ -1,4 +1,61 @@
-<section class="panel"><h2>{{ account.name }} · 最近 50 次运行</h2>
-{% for run in runs %}<article class="run"><div class="section-heading"><strong>{{ status_label(run.status) }}</strong><small>{{ run.started_at|display_time }} · {{ run.trigger }}</small></div><p>{{ run.message }}</p><p>可用余额：{% if run.balance_after %}${{ '%.2f'|format(run.balance_after.quota) }}<span class="muted">（已用 ${{ '%.2f'|format(run.balance_after.used) }}）</span>{% else %}<span class="muted">未确认</span>{% endif %} · 已确认奖励：${{ '%.2f'|format(run.reward) }}{% if run.balance_before and run.balance_after %} · 本次变动：{{ '%+.2f'|format(run.balance_delta) }}{% endif %}</p><details><summary>核验证据与请求记录</summary><pre>{{ run.evidence|tojson(indent=2) }}</pre><pre>{{ run.traces|tojson(indent=2) }}</pre></details></article>
-{% else %}<p class="empty">尚无运行记录。</p>{% endfor %}
+<section id="run-history" class="panel">
+  <div class="section-heading">
+    <h2 id="run-history-heading" data-fragment-focus tabindex="-1">{{ account.name }} · 运行历史</h2>
+    <a class="button" href="/accounts">收起 / 返回账号列表</a>
+  </div>
+  <form class="history-filter actions" method="get" action="/accounts/{{ account.id }}/history"
+        hx-get="/accounts/{{ account.id }}/history" hx-target="#run-history" hx-swap="outerHTML">
+    <label>
+      状态
+      <select name="status">
+        <option value=""{% if not page.status %} selected{% endif %}>全部状态</option>
+        {% for value in ['success','already','failed','unverified','manual_required'] %}
+          <option value="{{ value }}"{% if page.status == value %} selected{% endif %}>{{ status_label(value) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      每页
+      <select name="limit">
+        {% for size in [10,25,50,100] %}
+          <option value="{{ size }}"{% if page.limit == size %} selected{% endif %}>{{ size }} 条</option>
+        {% endfor %}
+        {% if page.limit not in [10,25,50,100] %}
+          <option value="{{ page.limit }}" selected>{{ page.limit }} 条</option>
+        {% endif %}
+      </select>
+    </label>
+    <button class="primary" type="submit">筛选</button>
+  </form>
+  <p class="muted">按开始时间倒序 · 从第 {{ page.offset + 1 }} 条起 · 本页 {{ runs|length }} 条。查询和翻页只读取历史，不执行签到。</p>
+  {% for run in runs %}
+    <article class="run">
+      <div class="section-heading">
+        <div class="badge-row">
+          <span class="badge {{ status_tone(run.status) }}">{{ status_label(run.status) }}</span>
+          <strong>{{ status_label(run.status) }}</strong>
+        </div>
+        <small>{{ run.started_at|display_time(run.timezone) }} · {{ run.trigger }}</small>
+      </div>
+      <p>{{ run.message }}</p>
+      <p class="num">可用余额：{% if run.balance_after %}${{ '%.2f'|format(run.balance_after.quota) }}<span class="muted">（已用 ${{ '%.2f'|format(run.balance_after.used) }}）</span>{% else %}<span class="muted">未确认</span>{% endif %} · 已确认奖励：{% if run.reward_known %}${{ '%.2f'|format(run.reward) }}{% else %}<span class="muted">金额未确认</span>{% endif %}{% if run.balance_before and run.balance_after %} · 本次变动：{{ '%+.2f'|format(run.balance_delta) }}（总池变动参考） · 可用余额净变动：{{ '%+.2f'|format(run.balance_after.quota - run.balance_before.quota) }}{% endif %}</p>
+      <details>
+        <summary>核验证据与请求记录</summary>
+        <pre>{{ run.evidence|tojson(indent=2) }}</pre>
+        <pre>{{ run.traces|tojson(indent=2) }}</pre>
+      </details>
+    </article>
+  {% else %}
+    <p class="empty">此条件下暂无运行记录。</p>
+  {% endfor %}
+  <nav class="actions" aria-label="历史分页">
+    {% if page.has_previous %}
+      {% set previous_offset = [0, page.offset - page.limit]|max %}
+      <a class="button" href="/accounts/{{ account.id }}/history?status={{ page.status }}&amp;limit={{ page.limit }}&amp;offset={{ previous_offset }}" hx-get="/accounts/{{ account.id }}/history?status={{ page.status }}&amp;limit={{ page.limit }}&amp;offset={{ previous_offset }}" hx-target="#run-history" hx-swap="outerHTML">上一页</a>
+    {% endif %}
+    {% if page.has_next and page.offset + page.limit <= 1000000 %}
+      <a class="button" href="/accounts/{{ account.id }}/history?status={{ page.status }}&amp;limit={{ page.limit }}&amp;offset={{ page.offset + page.limit }}" hx-get="/accounts/{{ account.id }}/history?status={{ page.status }}&amp;limit={{ page.limit }}&amp;offset={{ page.offset + page.limit }}" hx-target="#run-history" hx-swap="outerHTML">下一页</a>
+    {% endif %}
+    <a class="button" href="/accounts/{{ account.id }}/history" hx-get="/accounts/{{ account.id }}/history" hx-target="#run-history" hx-swap="outerHTML">最新记录</a>
+  </nav>
 </section>

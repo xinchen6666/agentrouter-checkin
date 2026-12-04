@@ -34,3 +34,9 @@ docs/ARCH_SPEC.md
 docs/FINAL_PLAN.md
 docs/WEB_ACCEPTANCE.md
 verify-links-*.json
+
+# Private deployment records and operator notes: never publish host details.
+docs/DEPLOYMENT_*.md
+deploy/*.local.conf
+*.local
+.deploy/

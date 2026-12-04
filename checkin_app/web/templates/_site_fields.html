@@ -1,0 +1,53 @@
+<div class="form-grid">
+  <label>
+    站点 key
+    <input name="key" required maxlength="64" pattern="[a-z0-9][a-z0-9_-]{0,63}" value="{{ site.key if site else '' }}"{% if site %} readonly{% endif %} placeholder="例如：my-newapi">
+    <small>key 固定用于账号和历史归属，编辑时不能修改。</small>
+  </label>
+  <label>
+    名称
+    <input name="name" required maxlength="120" value="{{ site.name if site else '' }}" placeholder="站点显示名称">
+  </label>
+  <label>
+    协议
+    <select name="kind">
+      {% for kind, label in [('newapi','NewAPI'),('anyrouter','AnyRouter'),('agentrouter','AgentRouter')] %}
+        <option value="{{ kind }}"{% if site and site.kind == kind %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>
+    HTTPS 主域名
+    <input name="base_url" type="url" required placeholder="https://example.com" maxlength="512" value="{{ site.base_url if site else '' }}">
+  </label>
+  <label>
+    时区
+    <input name="timezone" value="{{ site.timezone if site else 'Asia/Shanghai' }}" required maxlength="120">
+    <small>使用 IANA 时区名称，例如 Asia/Shanghai 或 UTC。</small>
+  </label>
+  <label>
+    退出接口方法
+    <select name="logout_method">
+      <option value="GET"{% if not site or site.logout_method == 'GET' %} selected{% endif %}>GET（默认）</option>
+      <option value="POST"{% if site and site.logout_method == 'POST' %} selected{% endif %}>POST</option>
+    </select>
+  </label>
+  <label class="full">
+    备用 HTTPS 域名
+    <textarea name="backup_urls_text" maxlength="8192" rows="3" placeholder="https://backup.example.com&#10;https://backup2.example.com">{{ site.backup_urls|join('
+') if site else '' }}</textarea>
+    <small>逗号或换行分隔；不带路径或凭据。清空后保存会移除备用域名。</small>
+  </label>
+  <label class="full">
+    新站点代理（留空保留）
+    <div class="input-with-toggle">
+      <input name="proxy_url" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
+      <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+    </div>
+    <small>认证信息不回填。{% if site %}当前脱敏配置：{{ site.proxy_url or '未设置（直连）' }}。{% endif %}勾选清空可移除代理。</small>
+  </label>
+  <label class="full checkbox">
+    <input type="checkbox" name="clear_proxy" value="true">
+    <span>清空站点代理</span>
+  </label>
+</div>

@@ -1,0 +1,13 @@
+{% from '_form_macros.html' import form_tokens %}
+<section class="panel">
+  <h2 id="site-editor-heading" data-fragment-focus tabindex="-1">编辑自定义站点 · {{ site.name }}</h2>
+  <p class="muted">未展示的配额换算、协议路径及 WAF 设置保留原配置。改变域名或协议可能影响已有凭据；受理中的任务或运行租约会阻止敏感修改。不要把原站点凭据指向不可信的新域名。</p>
+  <form method="post" action="/sites/{{ site.key }}" hx-post="/sites/{{ site.key }}" hx-target="#site-list"
+        hx-swap="outerHTML" hx-disabled-elt="find button">
+    {{ form_tokens(csrf_token) }}
+    {% include '_site_fields.html' %}
+    <button class="primary" type="submit">保存自定义站点</button>
+    <span class="htmx-indicator" role="status">正在保存…</span>
+    <a class="button" href="/sites">取消编辑</a>
+  </form>
+</section>

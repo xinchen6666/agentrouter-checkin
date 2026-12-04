@@ -44,7 +44,7 @@ def main(argv=None):
         with tarfile.open(archive) as stream:
             names = stream.getnames()
             assert not any("/poc/" in name or "/reference/" in name or "/docs/FINAL_PLAN.md" in name for name in names)
-            for required_doc in ("README.md", "CHANGELOG.md", "SECURITY.md", "docs/DEPLOYMENT.md", "docs/ARCHITECTURE.md", "docs/RELEASE_NOTES.md"):
+            for required_doc in ("README.md", "CHANGELOG.md", "SECURITY.md", "docs/DEPLOYMENT.md", "docs/ARCHITECTURE.md", "docs/RELEASE_NOTES.md", "docs/WAF_FALLBACK.md", "docs/MAINTENANCE.md"):
                 assert any(name.endswith(required_doc) for name in names), required_doc
             assert any(name.endswith("tests/fixtures/challenge_jsl.html") for name in names)
             stream.extractall(target / "source", filter="data")

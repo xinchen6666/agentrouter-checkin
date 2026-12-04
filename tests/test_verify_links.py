@@ -27,7 +27,7 @@ def assert_private(report, caplog=None):
     assert "Set-Cookie" not in text and "<script" not in text
 
 
-def handler(seen, *, log_day=NOW, sign_status=200, login_success=True, timeout_phase=None):
+def handler(seen, *, log_day=NOW, sign_status=200, login_success=True, timeout_phase=None, balance_increase=False):
     def respond(request):
         seen.append(request)
         path = request.url.path
@@ -50,7 +50,8 @@ def handler(seen, *, log_day=NOW, sign_status=200, login_success=True, timeout_p
         if path == "/api/user/self":
             if "session=" not in request.headers.get("Cookie", ""):
                 return httpx.Response(401, json={"success": False, "message": PASSWORD})
-            return httpx.Response(200, json={"success": True, "data": {"id": 42, "quota": 12500000, "email": EMAIL}})
+            quota = 25000000 if balance_increase and any(r.method == "POST" and r.url.host == request.url.host for r in seen) else 12500000
+            return httpx.Response(200, json={"success": True, "data": {"id": 42, "quota": quota, "email": EMAIL}})
         if path == "/api/user/sign_in":
             assert request.url.host == "anyrouter.top" and IMPORTED in request.headers["Cookie"]
             assert request.headers["new-api-user"] == "42"
@@ -58,11 +59,19 @@ def handler(seen, *, log_day=NOW, sign_status=200, login_success=True, timeout_p
                 return httpx.Response(sign_status, text=f"<html>{PASSWORD} {IMPORTED}</html>")
             return httpx.Response(200, json={"success": True, "message": PASSWORD})
         if path == "/api/log/self":
-            assert request.url.params["type"] == "4"
-            return httpx.Response(200, json={"success": True, "data": {"items": [
+            if request.url.host == "ps.air-outer.com":
+                assert request.url.params["type"] in {"4", "0"}
+            else:
+                assert request.url.params["type"] == "4"
+            assert request.url.params["p"] == "1" and request.url.params["page_size"] == "100"
+            items = [
                 {"type": 4, "created_at": log_day.timestamp(), "quota": 12500000, "content": PASSWORD},
                 {"type": 2, "created_at": NOW.timestamp(), "quota": 99999999, "content": IMPORTED},
-            ]}})
+                {"type": 1, "created_at": NOW.timestamp(), "quota": 12500000, "content": "充值成功，增加额度 ＄25.000000 额度"},
+            ]
+            # A complete ledger fixture follows the API's newest-first contract;
+            # an unordered fallback correctly stays unknown in pagination tests.
+            return httpx.Response(200, json={"success": True, "data": {"items": sorted(items, key=lambda item: item["created_at"], reverse=True)}})
         raise AssertionError("Unexpected probe path")
     return respond
 
@@ -178,7 +187,7 @@ async def test_login_rejection_stops_without_self_or_log_credentials_probe():
 
 async def test_yesterday_logs_cannot_confirm_today_or_infer_reward_from_balance():
     seen = []
-    report = await verify_links(live=True, environ=ENV, transport=httpx.MockTransport(handler(seen, log_day=NOW - timedelta(days=1))), now=NOW)
+    report = await verify_links(live=True, environ=ENV, transport=httpx.MockTransport(handler(seen, log_day=NOW - timedelta(days=1), balance_increase=True)), now=NOW)
     for item in report["authenticated"]:
         assert item["status"] == "unverified" and item["log_confirmed_today"] is False
         assert item["reward_confirmed"] is None and item["action_accepted"]

@@ -138,6 +138,8 @@ async def test_logout_uncertain_or_rejected_never_clears_session_and_logs_in(fai
                 raise httpx.RemoteProtocolError("offline-session", request=request)
             return httpx.Response(500 if failure == "500" else 200,
                                   text="invalid" if failure == "unparseable" else '{"success":false}')
+        if request.url.path == site.user_info_path:
+            return httpx.Response(401)  # expired old-session baseline is optional
         assert request.url.path == site.checkin_log_path
         return httpx.Response(503)
     creds = CredentialBundle("password", username="offline", password="offline-password", cookies={"session": "offline-session"})

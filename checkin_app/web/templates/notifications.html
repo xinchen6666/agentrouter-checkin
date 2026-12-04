@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% from '_form_macros.html' import form_tokens %}
+{% block title %}通知设置 · 签到管理{% endblock %}
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">NOTIFICATIONS</p>
+      <h1>通知设置</h1>
+      <p class="muted">新建渠道默认每次推送，含成功；已有渠道的策略保留，可在下方切换。渠道配置与策略修改立即用于后续推送，无需重启；Bot 指令连接的应用身份仍由启动配置管理。</p>
+    </div>
+    <button hx-get="/notifications" hx-target="#notification-channels" hx-swap="outerHTML">刷新设置</button>
+  </div>
+  <section class="panel">
+    <h2>选择适合你的通知策略</h2>
+    <p><strong>每次推送（默认）</strong>：成功、已签到及异常均提醒。<strong>仅异常</strong>：仅失败、待核验或人工处理时提醒。<strong>状态变化</strong>：状态变化或需要关注时提醒，连续成功的第二天通常不推送。</p>
+    <p class="muted">推荐首次配置后点击“测试发送”验证目标会话。测试仅发送通知，不执行签到；无法确认送达时不会自动重复发送。凭据、Webhook 地址与代理认证信息只写入密文，不回填到页面。</p>
+  </section>
+  {% include '_notifications.html' %}
+  {% from '_notification_fields.html' import fields with context %}
+  <section class="panel">
+    <h2>添加通知渠道</h2>
+    <p class="muted">支持多个独立渠道。Telegram 代理仅用于该渠道，不影响飞书或站点直连。暂不填写必需凭据时请先将渠道设为停用。</p>
+    {% for kind, label in [('feishu_hook', '飞书群机器人 Webhook'), ('feishu_app', '飞书自建应用'), ('telegram', 'Telegram Bot')] %}
+      <details>
+        <summary>添加 {{ label }}</summary>
+        <form method="post" action="/notifications" hx-post="/notifications" hx-target="#notification-channels"
+              hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success>
+          {{ form_tokens(csrf_token) }}
+          <input type="hidden" name="kind" value="{{ kind }}">
+          {{ fields(kind) }}
+          <button class="primary" type="submit">加密保存渠道</button>
+          <span class="htmx-indicator" role="status">正在保存配置…</span>
+        </form>
+      </details>
+    {% endfor %}
+  </section>
+{% endblock %}

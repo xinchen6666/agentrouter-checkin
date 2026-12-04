@@ -1,0 +1,8 @@
+<div class="binding-code" role="status">
+  <p>一次性身份发现码（{{ platform }}，10 分钟有效）：</p>
+  <div class="copy-row">
+    <code data-binding-code>{{ code }}</code>
+    <button type="button" data-copy-target="[data-binding-code]" data-copy-prefix="绑定 ">复制绑定指令</button>
+  </div>
+  <p class="muted">在目标私聊或群中发送 <code>绑定 {{ code }}</code>（飞书群可 @机器人）。Bot 将保持静默，不会自动授权；请回到此页刷新候选列表，确认平台用户与会话后再授予权限。请勿发送密码或 Cookie。</p>
+</div>

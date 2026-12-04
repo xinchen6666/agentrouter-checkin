@@ -7,13 +7,20 @@ import ctypes
 import ctypes.util
 import errno
 import json
+import math
+import os
 import re
 import resource
 import shutil
+import stat
 import tempfile
 import time
+import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
+from typing import Any
 
 STANDARD_KEY = "3000176000856006061501533003690027800375"
 COOKIE_NAME = "acw_sc__v2"
@@ -98,28 +105,135 @@ def _node_limits() -> None:
         lib.seccomp_release(context)
 
 
-async def _node_permission_flags(node: str, cwd: str) -> tuple[str, ...]:
-    """Node 18 has no permission model; Node 20 uses its experimental name.
+_NODE_PERMISSION_CACHE_MAX = 32
+_DEFAULT_SUBPROCESS_EXEC = asyncio.create_subprocess_exec
 
-    Probe the installed binary rather than assume a major version's flag name.
-    The probe has the same empty environment and seccomp/resource restrictions.
-    """
-    probe = await asyncio.create_subprocess_exec(
-        node, "--help", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        cwd=cwd, env={}, preexec_fn=_node_limits,
-    )
+
+@dataclass
+class _InflightProbe:
+    task: asyncio.Task[tuple[str, ...]]
+    waiters: int = 0
+
+
+_NODE_PERMISSION_CACHE: OrderedDict[tuple[str, int, int], tuple[str, ...]] = OrderedDict()
+_NODE_PERMISSION_INFLIGHT: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, int, int], _InflightProbe]
+] = weakref.WeakKeyDictionary()
+_CUSTOM_SPAWNER_STATE: weakref.WeakKeyDictionary[
+    Any,
+    tuple[
+        OrderedDict[tuple[str, int, int], tuple[str, ...]],
+        weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, int, int], _InflightProbe]],
+    ],
+] = weakref.WeakKeyDictionary()
+
+
+def clear_node_permission_cache() -> None:
+    """Clear cached Node permission flag probes."""
+    _NODE_PERMISSION_CACHE.clear()
+    _CUSTOM_SPAWNER_STATE.clear()
+
+
+def _node_cache_key(node: str) -> tuple[str, int, int] | None:
     try:
-        stdout, _ = await asyncio.wait_for(probe.communicate(), timeout=1)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        probe.kill()
-        await probe.communicate()
-        raise
+        real = os.path.realpath(node)
+        info = os.stat(real)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return (real, info.st_mtime_ns, info.st_size)
+
+
+def _node_cache_state(spawner: Callable[..., Any]):
+    if spawner is _DEFAULT_SUBPROCESS_EXEC:
+        return _NODE_PERMISSION_CACHE, _NODE_PERMISSION_INFLIGHT
+    try:
+        state = _CUSTOM_SPAWNER_STATE.get(spawner)
+    except TypeError:
+        return None, None
+    if state is None:
+        state = (OrderedDict(), weakref.WeakKeyDictionary())
+        _CUSTOM_SPAWNER_STATE[spawner] = state
+    return state
+
+
+async def _probe_node_permission_flags(
+    node: str, cwd: str | None, spawner: Callable[..., Any]
+) -> tuple[str, ...]:
+    cm = nullcontext(cwd) if cwd is not None else tempfile.TemporaryDirectory(prefix="checkin-waf-")
+    with cm as probe_cwd:
+        probe = await spawner(
+            node, "--help", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            cwd=probe_cwd, env={}, preexec_fn=_node_limits,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(probe.communicate(), timeout=1)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            probe.kill()
+            await probe.communicate()
+            raise
     if probe.returncode != 0:
         raise RuntimeError("Node capability probe failed")
     for flag in (b"--permission", b"--experimental-permission"):
         if re.search(rb"(?m)^\s+" + flag + rb"(?:[=\s,]|$)", stdout):
             return (flag.decode("ascii"),)
     return ()
+
+
+async def _node_permission_flags(node: str, cwd: str | None = None) -> tuple[str, ...]:
+    """Node 18 has no permission model; Node 20 uses its experimental name.
+
+    Probe the installed binary rather than assume a major version's flag name.
+    The probe has the same empty environment and seccomp/resource restrictions.
+    Successful results are bounded-cached by (realpath, mtime_ns, size) and
+    concurrent probes for the same binary version are coalesced.
+    """
+    spawner = asyncio.create_subprocess_exec
+    cache_key = _node_cache_key(node)
+    cache, inflight_by_loop = _node_cache_state(spawner) if cache_key is not None else (None, None)
+    if cache_key is None or cache is None or inflight_by_loop is None:
+        return await _probe_node_permission_flags(node, cwd, spawner)
+    if cache_key in cache:
+        cache.move_to_end(cache_key)
+        return cache[cache_key]
+    loop = asyncio.get_running_loop()
+    inflight = inflight_by_loop.setdefault(loop, {})
+    entry = inflight.get(cache_key)
+    if entry is None:
+        holder: list[_InflightProbe] = []
+
+        async def _run_probe() -> tuple[str, ...]:
+            try:
+                flags = await _probe_node_permission_flags(node, cwd, spawner)
+            finally:
+                if holder and inflight.get(cache_key) is holder[0]:
+                    inflight.pop(cache_key, None)
+            cache[cache_key] = flags
+            cache.move_to_end(cache_key)
+            while len(cache) > _NODE_PERMISSION_CACHE_MAX:
+                cache.popitem(last=False)
+            return flags
+
+        entry = _InflightProbe(task=asyncio.create_task(_run_probe()))
+        holder.append(entry)
+        inflight[cache_key] = entry
+
+    entry.waiters += 1
+    cancelled = False
+    try:
+        return await asyncio.shield(entry.task)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    finally:
+        entry.waiters -= 1
+        if cancelled and entry.waiters <= 0 and not entry.task.done():
+            entry.task.cancel()
+            try:
+                await entry.task
+            except BaseException:
+                pass
 
 
 async def solve_via_node(body: str, *, node_path: str | None = None) -> tuple[str | None, str]:
@@ -163,8 +277,8 @@ globalThis.clearTimeout = globalThis.clearInterval = globalThis.alert = () => {}
     )
     process: asyncio.subprocess.Process | None = None
     try:
+        permission_flags = await _node_permission_flags(node)
         with tempfile.TemporaryDirectory(prefix="checkin-waf-") as temp:
-            permission_flags = await _node_permission_flags(node, temp)
             process = await asyncio.create_subprocess_exec(
                 node, *permission_flags, "--no-warnings", "--no-addons", "--max-old-space-size=32",
                 "--stack-size=512", "-e", javascript,
@@ -201,20 +315,36 @@ class ChallengeEntry:
 
 
 class ChallengeCache:
-    """D-03：键为 host|proxy，TTL 默认 1800 秒，只缓存 WAF Cookie。"""
+    """D-03：键为 host|proxy，TTL 默认 1800 秒，有界 LRU 且只缓存 WAF Cookie。"""
 
-    def __init__(self, ttl: float = 1800, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        ttl: float = 1800,
+        *,
+        max_entries: int = 256,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not math.isfinite(ttl) or ttl <= 0:
+            raise ValueError("ChallengeCache ttl must be positive")
+        if type(max_entries) is not int or max_entries < 1:
+            raise ValueError("ChallengeCache max_entries must be a positive integer")
         self.ttl = ttl
+        self.max_entries = max_entries
         self._clock = clock
-        self._entries: dict[str, ChallengeEntry] = {}
+        self._entries: OrderedDict[str, ChallengeEntry] = OrderedDict()
 
     @staticmethod
     def key(host: str, proxy: str | None = None) -> str:
         """D-03 出口不同禁止复用挑战 Cookie。"""
         return f"{host.lower()}|{proxy or ''}"
 
+    def _purge_expired(self, now: float) -> None:
+        expired = [k for k, entry in self._entries.items() if now >= entry.expires_at]
+        for k in expired:
+            self._entries.pop(k, None)
+
     def get(self, host: str, proxy: str | None = None) -> dict[str, str] | None:
-        """D-03 返回拷贝，过期立即删除。"""
+        """D-03 返回拷贝，过期立即删除，命中刷新 LRU。"""
         key = self.key(host, proxy)
         entry = self._entries.get(key)
         if entry is None:
@@ -222,11 +352,18 @@ class ChallengeCache:
         if self._clock() >= entry.expires_at:
             self._entries.pop(key, None)
             return None
+        self._entries.move_to_end(key)
         return dict(entry.cookies)
 
     def put(self, host: str, proxy: str | None, cookies: Mapping[str, str]) -> None:
-        """D-03 由传输层过滤为 WAF Cookie 后再保存。"""
-        self._entries[self.key(host, proxy)] = ChallengeEntry(dict(cookies), self._clock() + self.ttl)
+        """D-03 由传输层过滤为 WAF Cookie 后再保存；先清过期再按 LRU 维持上限。"""
+        now = self._clock()
+        self._purge_expired(now)
+        key = self.key(host, proxy)
+        self._entries[key] = ChallengeEntry(dict(cookies), now + self.ttl)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
 
     set = put
 
@@ -237,6 +374,9 @@ class ChallengeCache:
     def clear(self) -> None:
         """清理进程缓存（D-03）。"""
         self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
 challenge_cache = ChallengeCache()

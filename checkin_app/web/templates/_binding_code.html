@@ -1,1 +1,8 @@
-<div class="binding-code"><p>为 {{ platform }} 用户 {{ user_id }} 生成：</p><code data-binding-code>{{ code }}</code><p class="muted">有效期 10 分钟。复制此码到下方表单，填写相同的平台与用户 ID，并补充 chat_id 完成绑定。每个有效码仅可使用一次；刷新会另外生成新码，旧码仍在其原有效期内有效。</p></div>
+<div class="binding-code">
+  <p>为 {{ platform }} 用户 {{ user_id }} 生成：</p>
+  <div class="copy-row">
+    <code id="manual-binding-code" data-binding-code>{{ code }}</code>
+    <button type="button" data-copy-target="#manual-binding-code">复制绑定码</button>
+  </div>
+  <p class="muted">有效期 10 分钟。复制此码到下方表单，填写相同的平台与用户 ID，并补充 chat_id 完成绑定。每个有效码仅可使用一次；刷新会另外生成新码，旧码仍在其原有效期内有效。</p>
+</div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -90,16 +91,21 @@ class NewAPIProvider:
             return None, None
         found = False
         malformed = False
+        unknown_reward = False
         reward: float | None = None
+        seen: set[tuple] = set()
         for item in items:
             if not isinstance(item, dict):
                 malformed = True
                 continue
             try:
-                if int(item.get("type", 4)) != 4:
+                kind = item.get("type", 4)
+                if isinstance(kind, bool) or not isinstance(kind, (int, str)):
+                    raise ValueError
+                if int(kind) != 4:
                     continue
                 timestamp = item.get("created_at")
-                if timestamp is None or isinstance(timestamp, bool):
+                if timestamp is None or isinstance(timestamp, bool) or not math.isfinite(float(timestamp)):
                     raise ValueError
                 day = datetime.fromtimestamp(float(timestamp), timezone).date()
             except (ValueError, TypeError, OverflowError, OSError):
@@ -107,18 +113,38 @@ class NewAPIProvider:
                 continue
             if day != today:
                 continue
+            if item.get("user_id") is not None and api_user is not None and str(item["user_id"]) != str(api_user):
+                malformed = True
+                continue
+            fingerprint = (str(item.get("id")), float(timestamp), str(item.get("type")), str(item.get("content")), str(item.get("quota")))
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
             found = True
             self.last_log_date = day.isoformat()
             value = item.get("quota")
+            amount: float | None = None
             if value is not None and not isinstance(value, bool):
                 try:
-                    confirmed = float(value) / self.site.quota_per_unit
-                    if confirmed > 0:
-                        reward = round((reward or 0) + confirmed, 6)
-                except (ValueError, TypeError, OverflowError):
+                    unit = self.site.quota_per_unit
+                    raw_value = float(value)
+                    if isinstance(unit, bool) or not math.isfinite(unit) or unit <= 0 or not math.isfinite(raw_value) or raw_value < 0:
+                        raise ValueError
+                    confirmed = raw_value / unit
+                    if math.isfinite(confirmed) and confirmed >= 0:
+                        amount = confirmed
+                except (ValueError, TypeError, OverflowError, ZeroDivisionError):
                     pass
-        # [DECISION] 畸形流水不能证明今日无记录，保留未知态。
-        return (True if found else None if malformed else False), reward
+            if amount is not None:
+                total = (reward or 0.0) + amount
+                if math.isfinite(total):
+                    reward = round(total, 6)
+                else:
+                    unknown_reward = True
+            else:
+                unknown_reward = True
+        # [DECISION] 畸形流水不能证明今日无记录，保留未知态；缺失/非法额度保持未知，不伪造零。
+        return (True if found else None if malformed else False), None if unknown_reward else reward
 
     async def checkin_log_today(self, client: AsyncSiteClient, *, api_user: str | None, now: datetime | None = None) -> bool | None:
         """D-01：对外保留今日流水布尔查询接口。"""
@@ -237,8 +263,9 @@ class NewAPIProvider:
             result_status, message = CheckinStatus.FAILED, client.safe_text(str(exc))
         delta, usage = 0.0, 0.0
         if before is not None and after is not None:
-            delta, usage, _ = after.delta(before)
+            delta, usage, net = after.delta(before)
             evidence.balance_delta = delta
+            extra["balance_net_delta"] = net
         return CheckinOutcome(result_status, client.safe_text(message), domain_used=client.base_url, balance_before=before, balance_after=after, balance_delta=delta, usage=usage, updated_session=verified_session, verification=evidence, traces=list(client.traces), extra=extra)
 
 

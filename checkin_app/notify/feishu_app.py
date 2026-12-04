@@ -19,9 +19,11 @@ _BASE = "https://open.feishu.cn/open-apis"
 
 
 class FeishuAppSender(JsonSender):
-    def __init__(self, app_id: str, app_secret: str, *, clock=time.monotonic, **kwargs: Any) -> None:
+    def __init__(self, app_id: str, app_secret: str, *, clock=time.monotonic,
+                 retry_authentication: bool = True, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._app_id, self._app_secret = app_id, app_secret
+        self.retry_authentication = retry_authentication
         self.clock = clock
         self._token = ""
         self._refresh_at = 0.0
@@ -66,7 +68,7 @@ class FeishuAppSender(JsonSender):
         target, target_type = self._target(receive_id, receive_id_type, open_id, chat_id)
         payload = {"receive_id": target, "msg_type": msg_type, "content": json.dumps(content, ensure_ascii=False), "uuid": str(uuid.uuid4())}
         token = await self._access_token()
-        for refresh in range(2):
+        for refresh in range(2 if self.retry_authentication else 1):
             try:
                 data = await self._request(
                     "POST", f"{_BASE}/im/v1/messages", params={"receive_id_type": target_type},
@@ -75,7 +77,7 @@ class FeishuAppSender(JsonSender):
                 )
             except AuthenticationError:
                 data = {"code": 99991668}
-            if data.get("code") in _TOKEN_CODES and refresh == 0:
+            if self.retry_authentication and data.get("code") in _TOKEN_CODES and refresh == 0:
                 token = await self._access_token(invalid_token=token)
                 continue
             if data.get("code") != 0:
