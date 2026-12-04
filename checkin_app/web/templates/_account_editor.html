@@ -1,18 +1,24 @@
 {% from '_form_macros.html' import form_tokens %}
-<section class="panel">
-  <div class="section-heading">
+<section class="panel drawer-card">
+  <div class="section-heading drawer-card-head">
     <div>
+      <div class="badge-row">
+        <span class="badge id-badge">#{{ account.id }}</span>
+        <span class="badge">{{ account.site_name }}</span>
+      </div>
       <h2 id="account-editor-heading" data-fragment-focus tabindex="-1">编辑 {{ account.name }}</h2>
       <small>{{ account.site_name }} · {{ account.timezone }}</small>
     </div>
     <div class="badge-row">
-      <span class="badge">#{{ account.id }}</span>
-      <a class="button" href="/accounts">关闭编辑</a>
+      <a class="button btn-sm" href="/accounts" data-close-drawer>
+        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        <span>关闭编辑</span>
+      </a>
     </div>
   </div>
 
   <form method="post" action="/accounts/{{ account.id }}" hx-post="/accounts/{{ account.id }}"
-        hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML" hx-disabled-elt="find button">
+        hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML" hx-disabled-elt="find button" data-drawer-submit>
     {{ form_tokens(csrf_token) }}
     <div class="form-grid">
       <label>账号名称
@@ -35,18 +41,23 @@
     </div>
     {% include '_schedule_fields.html' %}
     <div class="form-actions">
-      <button class="primary" type="submit">保存设置</button>
-      <span class="htmx-indicator">正在保存…</span>
+      <button class="primary btn-with-spinner" type="submit">
+        <span class="btn-spinner" aria-hidden="true"></span>
+        <span>保存设置</span>
+      </button>
+      <span class="htmx-indicator sr-only">正在保存…</span>
     </div>
   </form>
 
   <hr>
-  <h3>更新凭据</h3>
-  <p class="muted">{{ '已保存加密凭据。' if account.has_credentials else '尚未设置凭据。' }}Cookie 有效期未知。更新后若仍处于人工暂停，请核查后点击“解除人工暂停”。</p>
+  <div class="drawer-subhead">
+    <h3>更新凭据</h3>
+    <p class="muted">{{ '已保存加密凭据。' if account.has_credentials else '尚未设置凭据。' }}Cookie 有效期未知。更新后若仍处于人工暂停，请核查后点击“解除人工暂停”。</p>
+  </div>
 
   <form method="post" action="/accounts/{{ account.id }}/credentials"
         hx-post="/accounts/{{ account.id }}/credentials" hx-target="#account-row-{{ account.id }}"
-        hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success>
+        hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success data-drawer-submit>
     {{ form_tokens(csrf_token) }}
     {% include '_credential_fields.html' %}
     <div class="form-grid">
@@ -62,8 +73,11 @@
       </label>
     </div>
     <div class="form-actions">
-      <button class="primary" type="submit">加密更新凭据</button>
-      <span class="htmx-indicator">正在保存…</span>
+      <button class="primary btn-with-spinner" type="submit">
+        <span class="btn-spinner" aria-hidden="true"></span>
+        <span>加密更新凭据</span>
+      </button>
+      <span class="htmx-indicator sr-only">正在保存…</span>
     </div>
   </form>
 </section>

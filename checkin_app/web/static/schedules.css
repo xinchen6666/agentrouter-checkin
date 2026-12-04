@@ -1,5 +1,5 @@
 /* Daily schedule controls and readable account plan cells. */
-.schedule-fields { border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin: 20px 0; min-width: 0; }
+.schedule-fields { border: 1px solid var(--line); border-radius: var(--radius-md, 11px); padding: 18px 20px; margin: 20px 0; min-width: 0; background: var(--panel-muted); }
 .schedule-fields legend { font-weight: 650; padding: 0 6px; }
 .schedule-controls { display: flex; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
 .schedule-controls > label { display: flex; flex-direction: column; gap: 6px; flex: 1 1 180px; min-width: 160px; }
@@ -7,14 +7,16 @@
 .schedule-controls > .schedule-controls { flex: 3 1 400px; }
 .schedule-controls input[type="time"] { min-height: 44px; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
 .schedule-fields [hidden] { display: none !important; }
-.schedule-preview { margin: 16px 0 6px; padding: 10px 14px; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.schedule-preview { margin: 16px 0 6px; padding: 10px 14px; border-radius: var(--radius-sm, 7px); background: var(--accent-bg); color: var(--accent); font-weight: 600; border: 1px solid var(--accent-border); }
 .schedule-help { font-size: .84rem; color: var(--muted); margin: 0; }
 .account-schedule { min-width: 230px; }
-.schedule-time { font-size: 1.02rem; color: var(--text); font-variant-numeric: tabular-nums; }
-.schedule-next { margin-top: 10px; }
-.schedule-next > span { display: block; font-size: .76rem; color: var(--muted); }
-.schedule-next time { display: block; white-space: nowrap; font-size: .88rem; font-variant-numeric: tabular-nums; }
-.schedule-edit { display: inline-block; margin-top: 7px; font-size: .84rem; }
+.schedule-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.schedule-time { font-size: 1.02rem; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.schedule-next { margin-top: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm, 7px); background: var(--panel-muted); }
+.schedule-next > span { display: block; font-size: .74rem; color: var(--muted); }
+.schedule-next time { display: block; white-space: nowrap; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.schedule-edit { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; color: var(--accent); }
+.schedule-edit:hover { text-decoration: underline; }
 @media (max-width: 680px) {
   .schedule-fields { padding: 14px; }
   .schedule-controls { gap: 12px; }

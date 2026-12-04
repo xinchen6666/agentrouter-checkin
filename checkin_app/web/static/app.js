@@ -5,6 +5,8 @@
 // replace: a ticked "grant administrator" box or an expanded progress list.
 const INTERACTIVE_STATE = "input[type=checkbox],input[type=radio],details";
 const preservedState = new Map();
+const filterSignature = {value: null};
+let toastTimer = null;
 
 document.addEventListener("htmx:configRequest", function (event) {
   const token = document.querySelector('meta[name="csrf-token"]');
@@ -117,6 +119,244 @@ function isRecurringPoll(detail) {
   return /\bevery\b/.test(trigger);
 }
 
+function prefersReducedMotion() {
+  try {
+    return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch (_error) {
+    return false;
+  }
+}
+
+/* ---------- Floating toast ---------- */
+function scheduleToastDismiss(target, duration) {
+  if (!target || typeof setTimeout !== "function") return;
+  if (toastTimer && typeof clearTimeout === "function") clearTimeout(toastTimer);
+  if (target.classList && target.classList.remove) target.classList.remove("is-leaving");
+  toastTimer = setTimeout(function () {
+    toastTimer = null;
+    if (!target.textContent || !target.textContent.trim()) return;
+    if (target.classList && target.classList.add) target.classList.add("is-leaving");
+    setTimeout(function () {
+      if (target.classList && target.classList.contains && target.classList.contains("is-leaving")) {
+        target.textContent = "";
+        target.className = "flash-toast";
+      }
+    }, 240);
+  }, duration || 4500);
+}
+
+function showFeedback(message, failed) {
+  const target = document.getElementById("flash");
+  if (!target) return;
+  target.textContent = message;
+  target.className = failed ? "error" : "notice";
+  scheduleToastDismiss(target, failed ? 7000 : 4200);
+}
+
+// A server retarget renders its own <p class="notice|error"> inside #flash.
+function normaliseToast(target) {
+  if (!target || target.id !== "flash") return;
+  const failed = Boolean(target.querySelector && target.querySelector(".error"));
+  if (target.classList && target.classList.add) {
+    target.classList.remove(failed ? "notice" : "error");
+    target.classList.add(failed ? "error" : "notice");
+  }
+  scheduleToastDismiss(target, failed ? 7000 : 4500);
+}
+
+function syncToastFromSwapped(root) {
+  if (!root || !root.querySelector) return;
+  if (root.id === "flash") {
+    normaliseToast(root);
+    return;
+  }
+  const notice = root.matches && root.matches("[data-toast-sync]")
+    ? root
+    : root.querySelector("[data-toast-sync]");
+  if (notice && notice.textContent && notice.textContent.trim()) {
+    showFeedback(notice.textContent.trim(), false);
+  }
+}
+
+/* ---------- Modal overlays and right-hand drawers ---------- */
+let activeOverlay = null;
+const overlayState = new WeakMap();
+const drawerTriggers = new Map();
+const drawerCloseTimers = new WeakMap();
+const inertBackground = new Map();
+const FOCUSABLE = 'a[href],button,input,select,textarea,summary,[tabindex]';
+
+function restoreBackground() {
+  for (const [element, wasInert] of inertBackground) element.inert = wasInert;
+  inertBackground.clear();
+}
+
+function isolateOverlay(root) {
+  restoreBackground();
+  // Keep the global live region and the native confirmation dialog available.
+  for (let branch = root; branch && branch !== document.body; branch = branch.parentElement) {
+    if (!branch.parentElement) break;
+    for (const sibling of branch.parentElement.children) {
+      if (sibling === branch || sibling.id === "toast-region" || sibling.id === "action-confirmation") continue;
+      inertBackground.set(sibling, sibling.inert);
+      sibling.inert = true;
+    }
+  }
+}
+
+function focusOverlay(root) {
+  const heading = root.querySelector("[data-fragment-focus]");
+  (heading || root).focus({preventScroll: true});
+}
+
+function activateOverlay(root, returnTo) {
+  if (activeOverlay && activeOverlay !== root) dismissOverlay(activeOverlay, false, true);
+  if (!overlayState.has(root)) {
+    const scope = returnTo && returnTo.closest("[id]");
+    const href = returnTo && returnTo.getAttribute("href");
+    const links = scope && href ? [...scope.querySelectorAll("a[href]")].filter(link => link.getAttribute("href") === href) : [];
+    overlayState.set(root, {
+      returnTo,
+      scopeId: scope && scope.id,
+      href,
+      linkIndex: links.indexOf(returnTo),
+      runtimeId: root.closest("[data-runtime-panel]")?.id
+    });
+  }
+  activeOverlay = root;
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-modal", "true");
+  root.setAttribute("tabindex", "-1");
+  const heading = root.querySelector("[data-fragment-focus]");
+  if (heading && heading.id) root.setAttribute("aria-labelledby", heading.id);
+  document.body.classList.add("has-open-drawer");
+  isolateOverlay(root);
+  focusOverlay(root);
+}
+
+function deactivateOverlay(root, restoreFocus) {
+  const state = overlayState.get(root);
+  overlayState.delete(root);
+  if (activeOverlay !== root) return;
+  activeOverlay = null;
+  restoreBackground();
+  document.body.classList.remove("has-open-drawer");
+  root.removeAttribute("role");
+  root.removeAttribute("aria-modal");
+  if (restoreFocus === false) return;
+  let returnTo = state && state.returnTo;
+  if (!returnTo || !returnTo.isConnected) {
+    const scope = state && document.getElementById(state.scopeId);
+    const links = scope && state.href ? [...scope.querySelectorAll("a[href]")].filter(link => link.getAttribute("href") === state.href) : [];
+    returnTo = links[state && state.linkIndex];
+    if (!returnTo && state && state.runtimeId) {
+      returnTo = document.getElementById(state.runtimeId)?.querySelector("summary");
+    }
+  }
+  if (returnTo && !returnTo.closest("[hidden],[inert]") && returnTo.getClientRects().length) {
+    returnTo.focus({preventScroll: true});
+  }
+  // A saved name/status can move its row outside the current filter.
+  if (!returnTo || document.activeElement !== returnTo) {
+    document.getElementById("main")?.focus({preventScroll: true});
+  }
+}
+
+function openDrawerHost(host) {
+  if (!host || !host.children.length) return;
+  clearTimeout(drawerCloseTimers.get(host));
+  drawerCloseTimers.delete(host);
+  host.classList.remove("is-closing");
+  host.classList.add("is-open");
+  for (const form of host.querySelectorAll("form")) initialiseAuth(form);
+  activateOverlay(host, drawerTriggers.get(host.id));
+  drawerTriggers.delete(host.id);
+}
+
+function closeDrawerHost(host, restoreFocus = true, immediate = false) {
+  if (!host || host.classList.contains("is-closing") && !immediate) return;
+  clearTimeout(drawerCloseTimers.get(host));
+  const finish = function () {
+    drawerCloseTimers.delete(host);
+    host.classList.remove("is-closing", "is-open");
+    deactivateOverlay(host, restoreFocus);
+    host.replaceChildren();
+  };
+  if (!immediate && host.children.length && !prefersReducedMotion()) {
+    host.classList.add("is-closing");
+    drawerCloseTimers.set(host, setTimeout(finish, 200));
+  } else {
+    finish();
+  }
+}
+
+function dismissOverlay(root, restoreFocus = true, immediate = false) {
+  if (root.matches("[data-drawer-host]")) closeDrawerHost(root, restoreFocus, immediate);
+  else {
+    const panel = root.closest("[data-runtime-panel]");
+    if (panel) panel.open = false;
+    deactivateOverlay(root, restoreFocus);
+  }
+}
+
+function reconcileOverlay() {
+  if (!activeOverlay) return;
+  if (!activeOverlay.isConnected) deactivateOverlay(activeOverlay, true);
+  else if (activeOverlay.matches("[data-drawer-host]") && !activeOverlay.children.length) {
+    closeDrawerHost(activeOverlay, true, true);
+  } else {
+    // HTMX may replace background rows while a modal is open.
+    isolateOverlay(activeOverlay);
+  }
+}
+
+// toggle does not bubble. Capture preserves the native details fallback.
+document.addEventListener("toggle", function (event) {
+  const panel = event.target;
+  if (!panel.matches || !panel.matches("[data-runtime-panel]")) return;
+  const body = panel.querySelector(".runtime-inline-body");
+  if (panel.open) activateOverlay(body, panel.querySelector("summary"));
+  else if (activeOverlay === body) deactivateOverlay(body, true);
+}, true);
+
+document.addEventListener("focusin", function (event) {
+  if (!activeOverlay || !activeOverlay.isConnected || activeOverlay.contains(event.target)) return;
+  if (document.getElementById("action-confirmation")?.open) return;
+  focusOverlay(activeOverlay);
+});
+
+/* ---------- Notification platform tabs ---------- */
+function selectPlatformTab(kind) {
+  const selector = document.querySelector("[data-platform-selector]");
+  const container = document.querySelector("[data-platform-forms]");
+  if (!selector || !container || !selector.querySelectorAll) return;
+  for (const tab of selector.querySelectorAll("[data-platform-tab]")) {
+    const active = Boolean(tab.dataset && tab.dataset.platformTab === kind);
+    if (tab.classList && tab.classList.toggle) tab.classList.toggle("is-active", active);
+    if (tab.setAttribute) tab.setAttribute("aria-selected", active ? "true" : "false");
+    tab.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of container.querySelectorAll("[data-platform-panel]")) {
+    const active = Boolean(panel.dataset && panel.dataset.platformPanel === kind);
+    if (panel.classList && panel.classList.toggle) panel.classList.toggle("is-active", active);
+    panel.setAttribute("role", "tabpanel");
+    // Each panel keeps its own tab association when it is hidden.
+    panel.setAttribute("aria-labelledby", "platform-tab-" + panel.dataset.platformPanel);
+    if ("open" in panel) panel.open = active;
+  }
+}
+
+function initialisePlatformTabs(root) {
+  const scope = root && root.querySelector ? root : document;
+  const selector = scope.querySelector("[data-platform-selector]");
+  const container = scope.querySelector("[data-platform-forms]");
+  if (!selector || !container || !selector.querySelectorAll) return;
+  selector.hidden = false;
+  if (container.dataset) container.dataset.platformEnhanced = "true";
+  const activeTab = selector.querySelector("[data-platform-tab].is-active") || selector.querySelector("[data-platform-tab]");
+  if (activeTab && activeTab.dataset) selectPlatformTab(activeTab.dataset.platformTab);
+}
+
 document.addEventListener("htmx:beforeRequest", function (event) {
   // A hidden tab needs no fresh data; the poll re-arms itself for when it returns.
   if (document.visibilityState === "hidden" && isBackgroundRequest(event.detail) && isRecurringPoll(event.detail)) {
@@ -136,6 +376,11 @@ document.addEventListener("htmx:afterRequest", function (event) {
       cookieHint.textContent = "支持粘贴 Cookie 请求头、curl 命令或浏览器 Cookie JSON";
       cookieHint.className = "cookie-parse-hint";
     }
+  }
+  const drawerForm = source && source.closest && source.closest("form[data-drawer-submit]");
+  if (drawerForm && event.detail.successful) {
+    const host = drawerForm.closest("[data-drawer-host]");
+    if (host) closeDrawerHost(host, true);
   }
   const batchForm = source && source.closest("form[data-batch-submit]");
   if (batchForm && event.detail.successful) {
@@ -157,12 +402,37 @@ document.addEventListener("htmx:afterRequest", function (event) {
 document.addEventListener("htmx:afterSwap", function (event) {
   // outerHTML leaves the old region detached; restore onto its live replacement.
   const detail = event.detail || {};
+  const live = resolveTarget(detail);
   const id = regionId(detail);
-  if (!id || !preservedState.has(id)) return;
-  const state = preservedState.get(id);
-  preservedState.delete(id);
-  restoreInteractiveState(resolveTarget(detail), state);
-  clearRefreshFailure(resolveTarget(detail));
+  if (id && preservedState.has(id)) {
+    const state = preservedState.get(id);
+    preservedState.delete(id);
+    restoreInteractiveState(live, state);
+    clearRefreshFailure(live);
+  }
+  if (live) {
+    if (live.matches && live.matches("[data-drawer-host]")) {
+      const filled = live.children ? live.children.length > 0 : Boolean(live.textContent && live.textContent.trim());
+      if (filled) openDrawerHost(live);
+      else closeDrawerHost(live, true, true);
+    }
+    if (live.classList && live.classList.add && !isBackgroundRequest(detail)) {
+      live.classList.remove("is-swapped");
+      void live.offsetWidth; // restart the entrance animation on innerHTML swaps
+      live.classList.add("is-swapped");
+    }
+    syncToastFromSwapped(live);
+  }
+  reconcileOverlay();
+  applyAccountFilter();
+});
+
+// OOB clears run before the main swap. Restore focus after the replacement
+// controls exist, including responses whose primary swap inserts no content.
+document.addEventListener("htmx:afterRequest", reconcileOverlay);
+
+document.addEventListener("animationend", function (event) {
+  if (event.animationName === "region-fade") event.target.classList.remove("is-swapped");
 });
 
 document.addEventListener("htmx:afterRequest", function (event) {
@@ -177,6 +447,7 @@ document.addEventListener("flash", function (event) {
   if (target && event.detail && typeof event.detail.message === "string") {
     target.textContent = event.detail.message;
     target.className = "notice";
+    scheduleToastDismiss(target, 4200);
   }
 });
 
@@ -318,14 +589,86 @@ function applyAccountFilter() {
   if (emptyHint) {
     emptyHint.textContent = rows.length
       ? "没有匹配当前筛选条件的账号。"
-      : "暂无账号。展开下方“添加账号”开始配置。";
+      : "暂无账号。点击上方“添加账号”或展开表单开始配置。";
     // Server-rendered empty rows already carry their own hint.
     emptyHint.hidden = visible > 0 || (rows.length === 0 && Boolean(tbody.querySelector("td.empty")));
+  }
+
+  // Only a real filter change replays the row entrance animation.
+  const signature = stateFilter + "|" + siteFilter + "|" + query;
+  const changed = filterSignature.value !== null && filterSignature.value !== signature;
+  filterSignature.value = signature;
+  if (changed && tbody.classList && tbody.classList.add && tbody.classList.remove) {
+    tbody.classList.remove("is-filtering");
+    void tbody.offsetWidth;
+    tbody.classList.add("is-filtering");
   }
 }
 
 document.addEventListener("click", function (event) {
-  const tab = event.target.closest("[data-auth-tab]");
+  const target = event.target;
+  if (!target || !target.closest) return;
+
+  const drawerTrigger = target.closest("[data-opens-drawer]");
+  if (drawerTrigger) {
+    const selector = drawerTrigger.getAttribute("data-opens-drawer");
+    if (selector) drawerTriggers.set(selector.slice(1), drawerTrigger);
+    return;
+  }
+
+  const closeDrawerBtn = target.closest("[data-close-drawer]");
+  if (closeDrawerBtn) {
+    const host = closeDrawerBtn.closest("[data-drawer-host]");
+    if (host) {
+      event.preventDefault();
+      closeDrawerHost(host, true);
+    }
+    return;
+  }
+
+  if (target === activeOverlay) {
+    dismissOverlay(target);
+    return;
+  }
+
+  const openAddAccount = target.closest("[data-open-add-account]");
+  if (openAddAccount) {
+    const details = document.getElementById("add-account-details");
+    if (details) {
+      details.open = true;
+      if (details.scrollIntoView) details.scrollIntoView({behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start"});
+      const input = details.querySelector('input[name="name"]');
+      if (input && input.focus) input.focus({preventScroll: true});
+    }
+    return;
+  }
+
+  const openAddSite = target.closest("[data-open-add-site]");
+  if (openAddSite) {
+    const details = document.getElementById("add-site-details");
+    if (details) {
+      details.open = true;
+      if (details.scrollIntoView) details.scrollIntoView({behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start"});
+      const input = details.querySelector('input[name="key"]');
+      if (input && input.focus) input.focus({preventScroll: true});
+    }
+    return;
+  }
+
+  const closeRuntime = target.closest("[data-close-runtime-panel]");
+  if (closeRuntime) {
+    const panel = closeRuntime.closest("[data-runtime-panel]");
+    if (panel) dismissOverlay(panel.querySelector(".runtime-inline-body"));
+    return;
+  }
+
+  const platformTab = target.closest("[data-platform-tab]");
+  if (platformTab && platformTab.dataset) {
+    selectPlatformTab(platformTab.dataset.platformTab);
+    return;
+  }
+
+  const tab = target.closest("[data-auth-tab]");
   if (tab) {
     const fieldset = tab.closest("fieldset.credential-fields");
     const select = fieldset && fieldset.querySelector('select[name="auth_type"]');
@@ -336,7 +679,7 @@ document.addEventListener("click", function (event) {
     return;
   }
 
-  const visBtn = event.target.closest("[data-toggle-visibility]");
+  const visBtn = target.closest("[data-toggle-visibility]");
   if (visBtn) {
     const input = visBtn.closest(".input-with-toggle")?.querySelector("input");
     if (!input) return;
@@ -347,12 +690,12 @@ document.addEventListener("click", function (event) {
     return;
   }
 
-  const copyBtn = event.target.closest("[data-copy-target]");
+  const copyBtn = target.closest("[data-copy-target]");
   if (copyBtn) {
     const scope = copyBtn.closest(".binding-code") || document;
-    const target = scope.querySelector(copyBtn.dataset.copyTarget);
-    if (!target) return;
-    const text = (copyBtn.dataset.copyPrefix || "") + target.textContent.trim();
+    const copyTarget = scope.querySelector(copyBtn.dataset.copyTarget);
+    if (!copyTarget) return;
+    const text = (copyBtn.dataset.copyPrefix || "") + copyTarget.textContent.trim();
     if (!navigator.clipboard || !navigator.clipboard.writeText) {
       showFeedback("当前环境无法自动复制，请手动选择绑定码复制。", true);
       return;
@@ -367,7 +710,7 @@ document.addEventListener("click", function (event) {
     return;
   }
 
-  const chip = event.target.closest("[data-filter-state]");
+  const chip = target.closest("[data-filter-state]");
   if (chip) {
     for (const item of document.querySelectorAll("[data-filter-state]")) {
       const active = item === chip;
@@ -375,6 +718,36 @@ document.addEventListener("click", function (event) {
       item.setAttribute("aria-pressed", active ? "true" : "false");
     }
     applyAccountFilter();
+  }
+});
+
+document.addEventListener("keydown", function (event) {
+  const tab = event.target.closest && event.target.closest("[data-platform-tab]");
+  if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+    const tabs = [...tab.closest("[data-platform-selector]").querySelectorAll("[data-platform-tab]")];
+    const index = tabs.indexOf(tab);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+      : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    event.preventDefault();
+    selectPlatformTab(tabs[next].dataset.platformTab);
+    tabs[next].focus();
+    return;
+  }
+  if (!activeOverlay || document.getElementById("action-confirmation")?.open) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    dismissOverlay(activeOverlay);
+  } else if (event.key === "Tab") {
+    const items = [...activeOverlay.querySelectorAll(FOCUSABLE)].filter(element =>
+      element.tabIndex >= 0 && !element.disabled && !element.closest("[inert]") && element.getClientRects().length);
+    const index = items.indexOf(document.activeElement);
+    if (!items.length) {
+      event.preventDefault();
+      focusOverlay(activeOverlay);
+    } else if (event.shiftKey && index <= 0 || !event.shiftKey && (index < 0 || index === items.length - 1)) {
+      event.preventDefault();
+      items[event.shiftKey ? items.length - 1 : 0].focus();
+    }
   }
 });
 
@@ -397,7 +770,14 @@ document.addEventListener("input", function (event) {
 });
 
 document.addEventListener("DOMContentLoaded", function () {
+  const root = document.documentElement;
+  if (root && root.setAttribute) {
+    root.setAttribute("data-toast-enhanced", "true");
+    root.setAttribute("data-ui-enhanced", "true");
+  }
   for (const form of document.querySelectorAll("form")) initialiseAuth(form);
+  initialisePlatformTabs(document);
+  for (const host of document.querySelectorAll("[data-drawer-host].is-open")) openDrawerHost(host);
   applyAccountFilter();
 });
 
@@ -408,10 +788,7 @@ document.addEventListener("htmx:load", function (event) {
   if (el.querySelectorAll) {
     for (const form of el.querySelectorAll("form")) initialiseAuth(form);
   }
-  applyAccountFilter();
-});
-
-document.addEventListener("htmx:afterSwap", function () {
+  initialisePlatformTabs(el);
   applyAccountFilter();
 });
 
@@ -427,6 +804,7 @@ document.addEventListener("htmx:afterSettle", function (event) {
   const heading = target.matches("[data-fragment-focus]")
     ? target : target.querySelector("[data-fragment-focus]");
   if (heading) {
+    if (activeOverlay && activeOverlay.contains(heading)) activeOverlay.setAttribute("aria-labelledby", heading.id);
     heading.focus({preventScroll: true});
     return;
   }
@@ -450,15 +828,9 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     if (target) {
       target.textContent = "网络连接失败或操作超时。请查看运行历史后决定是否重试。";
       target.className = "error";
+      scheduleToastDismiss(target, 7000);
     }
   });
-}
-
-function showFeedback(message, failed = false) {
-  const target = document.getElementById("flash");
-  if (!target) return;
-  target.textContent = message;
-  target.className = failed ? "error" : "notice";
 }
 
 // Keep hx-confirm for HTMX's native fallback in browsers without <dialog>.

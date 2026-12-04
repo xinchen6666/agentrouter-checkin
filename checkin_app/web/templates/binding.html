@@ -1,17 +1,28 @@
 {% extends 'base.html' %}
 {% from '_form_macros.html' import form_tokens %}
-{% block title %}Bot 绑定 · 签到管理{% endblock %}
-{% block content %}
+{% block title %}Bot 绑定 · 签到管理{% endblock %}{% block content %}
   <div class="page-heading">
     <div>
-      <p class="eyebrow">BOT BINDING</p>
+      <div class="page-badge">
+        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/></svg>
+        <span>零密码身份授权</span>
+      </div>
       <h1>绑定平台身份</h1>
       <p class="muted">绑定在管理台完成；Bot 不接收账号密码或 Cookie。</p>
     </div>
   </div>
   <section class="panel">
-    <h2>推荐：免查 ID 的身份发现</h2>
-    <p class="muted">生成邀请 → 在目标会话发送“绑定 邀请码” → 回到 Web 确认候选。Bot 全程静默，确认前没有任何查询或控制权限。</p>
+    <div class="section-heading">
+      <div class="section-title-group">
+        <span class="section-icon is-ok" aria-hidden="true">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        </span>
+        <div>
+          <h2>推荐：免查 ID 的身份发现</h2>
+          <small>生成邀请 · 在目标会话发送“绑定 邀请码” · 回到 Web 确认候选。Bot 全程静默，确认前没有任何查询或控制权限。</small>
+        </div>
+      </div>
+    </div>
     <form method="post" action="/binding/invite" hx-post="/binding/invite" hx-target="#invitation-result"
           hx-swap="innerHTML" hx-disabled-elt="find button" class="actions actions-wide actions-end">
       {{ form_tokens(csrf_token) }}
@@ -22,7 +33,10 @@
           <option value="telegram">Telegram</option>
         </select>
       </label>
-      <button class="primary" type="submit">生成一次性身份发现码</button>
+      <button class="primary btn-with-spinner" type="submit">
+        <span class="btn-spinner" aria-hidden="true"></span>
+        <span>生成一次性身份发现码</span>
+      </button>
     </form>
     <div id="invitation-result"></div>
   </section>
@@ -48,7 +62,10 @@
           </label>
         </div>
         <div class="form-actions">
-          <button class="primary" type="submit">生成 / 刷新码</button>
+          <button class="primary btn-with-spinner" type="submit">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span>生成 / 刷新码</span>
+          </button>
         </div>
       </form>
       <div id="binding-result" aria-live="polite"></div>

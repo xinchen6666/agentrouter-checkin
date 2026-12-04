@@ -54,6 +54,13 @@ async function main() {
             await route.fulfill({status: 202, contentType: "text/html", body: '<section id="batch-progress" class="panel"><p>模拟受理，未执行真实签到。</p></section>'});
           } else if (url.pathname === "/accounts") {
             await route.fulfill({status: 200, contentType: "text/html", body: fixtures.fragments["/accounts"].body});
+          } else if (url.pathname === "/accounts/1") {
+            const row = fixtures.fragments["/accounts"].body.match(/<tr id="account-row-1"[\s\S]*?<\/tr>/)[0];
+            await route.fulfill({status: 200, contentType: "text/html", body: row});
+          } else if (url.pathname === "/sites/frontend" || url.pathname.endsWith("/runtime")) {
+            const clear = url.pathname === "/sites/frontend"
+              ? '<div id="site-editor" hx-swap-oob="innerHTML"></div>' : "";
+            await route.fulfill({status: 200, contentType: "text/html", body: fixtures.fragments["/sites"].body + clear});
           } else {
             throw new Error(`Unexpected smoke POST ${url.pathname}`);
           }
@@ -172,10 +179,17 @@ async function main() {
       await page.locator("#account-row-1 a").filter({hasText: "编辑 / 更新凭据"}).click();
       await page.waitForFunction(() => document.activeElement.id === "account-editor-heading");
       assert.equal(await page.locator("#account-editor .auth-tabs").isVisible(), true);
+      // The editor is a right-hand drawer: it must be dismissed before the table is usable again.
+      assert.equal(await page.locator("#account-editor").evaluate(element => element.classList.contains("is-open")), true);
+      await page.locator("#account-editor [data-close-drawer]").first().click();
+      await page.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
       await page.locator("#account-row-1").getByRole("link", {name: "历史", exact: true}).click();
       await page.waitForFunction(() => document.activeElement.id === "run-history-heading");
       await page.locator("#run-history button[type=submit]").click();
       await page.waitForFunction(() => document.activeElement.id === "run-history-heading");
+      // Dismiss the history drawer so the table rows are interactive again.
+      await page.locator("#account-history [data-close-drawer]").first().click();
+      await page.waitForFunction(() => !document.getElementById("account-history").classList.contains("is-open"));
       assert.equal(desktop.requests.length, initialWrites);
     });
     await check("in-app cancel and Escape preserve the original destructive request", async () => {
@@ -371,10 +385,238 @@ async function main() {
       await ready(siteState.page, "/sites");
       await siteState.page.getByRole("link", {name: "编辑自定义站点"}).click();
       await siteState.page.waitForFunction(() => document.activeElement.id === "site-editor-heading");
+      await siteState.page.locator("#site-editor [data-close-drawer]").first().click();
+      await siteState.page.waitForFunction(() => !document.getElementById("site-editor").classList.contains("is-open"));
       await siteState.page.locator('form[data-confirm-subject="前端测试站点"] button.danger').click();
       await siteState.page.locator("[data-confirm-cancel]").click();
       assert.equal(siteState.requests.length, 0);
       await noErrors(siteState);
+    });
+    await check("icon theme switcher drives the hidden select and persists", async () => {
+      await page.emulateMedia({colorScheme: "light"});
+      await ready(page);
+      await page.locator('[data-theme-choice="dark"]').click();
+      assert.equal(await page.getAttribute("html", "data-theme"), "dark");
+      assert.equal(await page.inputValue("[data-theme-picker]"), "dark");
+      assert.equal(await page.locator('[data-theme-choice="dark"]').getAttribute("aria-pressed"), "true");
+      assert.equal(await bodyColour(page), "rgb(17, 24, 32)");
+      await page.locator('[data-theme-choice="system"]').click();
+      assert.equal(await page.getAttribute("html", "data-theme"), null);
+      assert.equal(await page.locator('[data-theme-choice="system"]').getAttribute("aria-pressed"), "true");
+      assert.equal(await bodyColour(page), "rgb(244, 246, 248)");
+      await page.locator('[data-theme-choice="dark"]').click();
+      await noErrors(desktop);
+    });
+    await check("account editor is a dismissible right-hand drawer", async () => {
+      await ready(page);
+      await page.locator("#account-row-1 a").filter({hasText: "编辑 / 更新凭据"}).click();
+      await page.waitForFunction(() => document.getElementById("account-editor").classList.contains("is-open"));
+      const box = await page.locator("#account-editor .drawer-card").boundingBox();
+      assert.ok(box && box.x > 0, "the drawer must slide out over the page, not push the table");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
+      await noErrors(desktop);
+    });
+    await check("drawer traps keyboard focus and returns to a replaced trigger after saving", async () => {
+      await ready(page);
+      const trigger = page.locator('#account-row-1 [data-opens-drawer="#account-editor"]').last();
+      await trigger.click();
+      await page.waitForFunction(() => document.activeElement.id === "account-editor-heading");
+      assert.equal(await page.locator("#account-editor").getAttribute("role"), "dialog");
+      assert.equal(await page.locator("#account-editor").getAttribute("aria-modal"), "true");
+      assert.equal(await page.locator(".topbar").evaluate(element => element.inert), true);
+      await page.locator("#account-editor button[type=submit]").last().focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.hasAttribute("data-close-drawer")), true);
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "加密更新凭据");
+      await page.locator('#account-editor input[name="name"]').fill("保存后的账号");
+      await page.locator("#account-editor").getByRole("button", {name: "保存设置", exact: true}).click();
+      await page.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
+      assert.equal(await page.evaluate(() => document.querySelector('[inert]') === null), true);
+      assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
+      assert.ok(desktop.requests.some(request => request.path === "/accounts/1"));
+      await noErrors(desktop);
+    });
+    await check("saving a filtered-out account restores focus to the main region", async () => {
+      const state = await setup({reducedMotion: "reduce"});
+      const editor = state.page;
+      await editor.route("**/accounts/1", route => {
+        const row = fixtures.fragments["/accounts"].body.match(/<tr id="account-row-1"[\s\S]*?<\/tr>/)[0]
+          .replace(/data-search-text="[^"]*"/, 'data-search-text="renamed-value"');
+        return route.fulfill({status: 200, contentType: "text/html", body: row});
+      });
+      await ready(editor);
+      await editor.locator("[data-filter-search]").fill("前端测试账号");
+      await editor.locator('#account-row-1 [data-opens-drawer="#account-editor"]').last().click();
+      await editor.locator('#account-editor input[name="name"]').fill("renamed-value");
+      await editor.locator("#account-editor").getByRole("button", {name: "保存设置", exact: true}).click();
+      await editor.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
+      assert.equal(await editor.locator("#account-row-1").isHidden(), true);
+      assert.equal(await editor.evaluate(() => document.activeElement.id), "main");
+      assert.equal(await editor.evaluate(() => document.querySelector('[inert]') === null), true);
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check("validation errors keep the drawer and unsaved inputs available", async () => {
+      const state = await setup();
+      const editor = state.page;
+      await editor.route("**/accounts/1", route => route.fulfill({status: 422, contentType: "text/html",
+        headers: {"HX-Retarget": "#flash", "HX-Reswap": "innerHTML"}, body: '<p class="error">测试校验错误，请检查计划</p>'}));
+      await ready(editor);
+      await editor.locator('#account-row-1 [data-opens-drawer="#account-editor"]').last().click();
+      await editor.locator('#account-editor input[name="name"]').fill("尚未提交的名称");
+      await editor.locator("#account-editor").getByRole("button", {name: "保存设置", exact: true}).click();
+      await editor.waitForFunction(() => document.getElementById("flash").textContent.includes("测试校验错误"));
+      assert.equal(await editor.locator('#account-editor input[name="name"]').inputValue(), "尚未提交的名称");
+      assert.equal(await editor.locator("#account-editor").getAttribute("aria-modal"), "true");
+      assert.equal(await editor.locator("#flash").isVisible(), true);
+      await editor.keyboard.press("Escape");
+      await editor.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
+      assert.deepEqual(state.nativeDialogs, []);
+      assert.ok(state.failures.every(message => message.includes("422")), state.failures.join("\n"));
+      await state.context.close();
+    });
+    await check("direct editor URLs initialize the overlay and Escape restores the page", async () => {
+      for (const [pathname, host] of [["/accounts/1/edit", "account-editor"], ["/sites/frontend/edit", "site-editor"]]) {
+        const state = await setup();
+        await ready(state.page, pathname);
+        assert.equal(await state.page.locator("#" + host).getAttribute("aria-modal"), "true");
+        assert.equal(await state.page.evaluate(id => document.getElementById(id).contains(document.activeElement), host), true);
+        await state.page.keyboard.press("Escape");
+        await state.page.waitForFunction(id => !document.getElementById(id).classList.contains("is-open"), host);
+        assert.equal(await state.page.evaluate(() => document.activeElement.id), "main");
+        assert.equal(await state.page.evaluate(() => document.querySelector('[inert]') === null), true);
+        await noErrors(state);
+        await state.context.close();
+      }
+    });
+    await check("site save clears an out-of-band drawer and restores replaced controls", async () => {
+      const state = await setup();
+      await ready(state.page, "/sites");
+      const trigger = state.page.getByRole("link", {name: "编辑自定义站点"});
+      await trigger.click();
+      await state.page.locator("#site-editor").getByRole("button", {name: "保存自定义站点"}).click();
+      await state.page.waitForFunction(() => !document.getElementById("site-editor").classList.contains("is-open"));
+      assert.equal(await state.page.locator("#site-editor").textContent(), "");
+      assert.equal(await state.page.evaluate(() => document.querySelector('[inert]') === null), true);
+      assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
+      assert.equal(await state.page.evaluate(() => document.body.classList.contains("has-open-drawer")), false);
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check("site runtime settings open as a modal and never stretch the row", async () => {
+      const modalState = await setup({colorScheme: "dark"});
+      const modal = modalState.page;
+      await ready(modal, "/sites");
+      const rowHeightBefore = await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height);
+      await modal.locator("[data-runtime-panel] > summary").first().click();
+      await modal.locator("[data-runtime-panel][open]").first().waitFor({state: "visible"});
+      await modal.waitForFunction(() => document.querySelector('.runtime-inline-body[aria-modal="true"]'));
+      assert.equal(await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height), rowHeightBefore);
+      assert.equal(await modal.locator(".topbar").evaluate(element => element.inert), true);
+      await modal.locator("[data-close-runtime-panel]").first().click();
+      await modal.waitForFunction(() => !document.querySelector("[data-runtime-panel][open]"));
+      const rowHeightAfter = await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height);
+      assert.equal(rowHeightAfter, rowHeightBefore, "opening runtime settings must not resize the table row");
+      assert.equal(await modal.evaluate(() => document.activeElement.matches("[data-runtime-panel] > summary")), true);
+      await modal.locator("[data-runtime-panel] > summary").first().click();
+      await modal.locator('[data-runtime-panel][open] button[type="submit"]').click();
+      await modal.waitForFunction(() => !document.querySelector('[data-runtime-panel][open]'));
+      assert.equal(await modal.evaluate(() => document.querySelector('[inert]') === null), true);
+      assert.equal(await modal.evaluate(() => document.activeElement.matches("[data-runtime-panel] > summary")), true);
+      await noErrors(modalState);
+      await modalState.context.close();
+    });
+    await check("notification platform cards switch the visible add-channel form", async () => {
+      const platformState = await setup({colorScheme: "dark"});
+      const platform = platformState.page;
+      await ready(platform, "/notifications");
+      await platform.locator('[data-platform-tab="telegram"]').click();
+      assert.equal(await platform.locator('[data-platform-tab="telegram"]').getAttribute("aria-selected"), "true");
+      assert.equal(await platform.locator('[data-platform-panel="telegram"]').isVisible(), true);
+      assert.equal(await platform.locator('[data-platform-panel="feishu_hook"]').isVisible(), false);
+      await platform.keyboard.press("ArrowLeft");
+      assert.equal(await platform.evaluate(() => document.activeElement.dataset.platformTab), "feishu_app");
+      assert.equal(await platform.locator('[data-platform-tab="feishu_app"]').getAttribute("aria-selected"), "true");
+      await platform.keyboard.press("Home");
+      assert.equal(await platform.evaluate(() => document.activeElement.dataset.platformTab), "feishu_hook");
+      await platform.keyboard.press("End");
+      assert.equal(await platform.evaluate(() => document.activeElement.dataset.platformTab), "telegram");
+      assert.equal(await platform.locator('[data-platform-tab][tabindex="0"]').count(), 1);
+      assert.equal(await platform.locator('[data-platform-panel="telegram"]').getAttribute("aria-labelledby"), "platform-tab-telegram");
+      await noErrors(platformState);
+      await platformState.context.close();
+    });
+    await check("errors surface as a floating toast instead of pushing the page", async () => {
+      const toastState = await setup({colorScheme: "dark"});
+      const toast = toastState.page;
+      await ready(toast);
+      const before = await toast.evaluate(() => document.querySelector("main").getBoundingClientRect().top);
+      await toast.evaluate(() => {
+        const flash = document.getElementById("flash");
+        flash.textContent = "操作提示";
+        flash.className = "notice";
+        document.dispatchEvent(new CustomEvent("flash", {detail: {message: "操作提示"}}));
+      });
+      const position = await toast.locator("#toast-region").evaluate(element => getComputedStyle(element).position);
+      const box = await toast.locator("#toast-region").boundingBox();
+      const after = await toast.evaluate(() => document.querySelector("main").getBoundingClientRect().top);
+      assert.equal(position, "fixed");
+      assert.ok(box && box.height > 0, "the toast must be rendered and measurable");
+      assert.ok(box.x > 0 && box.y > 0, "the toast floats above the page, outside the document flow");
+      assert.equal(after, before, "a toast must never shift the document flow");
+      await noErrors(toastState);
+      await toastState.context.close();
+    });
+    await check("dashboard hints and long rewards fit mobile and narrow desktop cards", async () => {
+      const state = await setup({reducedMotion: "reduce"});
+      for (const colorScheme of ["light", "dark"]) {
+        await state.page.emulateMedia({colorScheme});
+        for (const width of [320, 390, 681, 1101, 1440]) {
+          await state.page.setViewportSize({width, height: 900});
+          await ready(state.page, "/");
+          await state.page.locator(".hint-trigger").click();
+          const hint = await state.page.locator(".hint-card").boundingBox();
+          assert.ok(hint.x >= 0 && hint.x + hint.width <= width, `hint fits ${colorScheme}/${width}`);
+          const clipped = await state.page.evaluate(() => {
+            const card = document.querySelector(".stat-featured");
+            const number = card.querySelector("strong");
+            number.textContent = "$12345678901234567890.00";
+            const bounds = card.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(number);
+            return [...range.getClientRects()].some(rect => rect.left < bounds.left || rect.right > bounds.right || rect.bottom > bounds.bottom);
+          });
+          assert.equal(clipped, false, `reward fits ${colorScheme}/${width}`);
+          await noHorizontalOverflow(state.page);
+        }
+      }
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check("accordion keyboard focus stays visible and reduced motion avoids smooth scrolling", async () => {
+      const state = await setup({viewport: {width: 390, height: 844}, reducedMotion: "reduce"});
+      await ready(state.page);
+      await state.page.locator("#add-account-details > summary").focus();
+      const focus = await state.page.locator("#add-account-details > summary").evaluate(element => {
+        const style = getComputedStyle(element);
+        return {visible: element.matches(":focus-visible"), offset: parseFloat(style.outlineOffset), width: parseFloat(style.outlineWidth)};
+      });
+      assert.equal(focus.visible, true);
+      assert.ok(focus.width > 0 && focus.offset < 0, "the outline must be drawn inside the clipped accordion");
+      await state.page.evaluate(() => {
+        const original = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function (options) {
+          window.smokeScrollBehaviour = options.behavior;
+          original.call(this, options);
+        };
+      });
+      await state.page.locator("[data-open-add-account]").click();
+      assert.equal(await state.page.evaluate(() => window.smokeScrollBehaviour), "auto");
+      assert.equal(await state.page.evaluate(() => document.activeElement.name), "name");
+      await noErrors(state);
+      await state.context.close();
     });
     await check("all management pages retain dark surfaces without CSP errors", async () => {
       for (const pathname of ["/", "/sites", "/notifications", "/binding"]) {
@@ -410,6 +652,15 @@ async function main() {
       assert.equal(await noJs.page.locator('[data-theme-control]').isVisible(), false);
       assert.equal(await bodyColour(noJs.page), "rgb(17, 24, 32)");
       assert.equal(noJs.requests.length, 0);
+      await noJs.page.goto(origin + "/accounts/1/edit");
+      assert.equal(await noJs.page.locator("#account-editor").isVisible(), true);
+      assert.equal(await noJs.page.locator("#account-editor").evaluate(element => getComputedStyle(element).position), "static");
+      await noJs.page.locator("#account-editor [data-close-drawer]").click();
+      assert.equal(new URL(noJs.page.url()).pathname, "/accounts");
+      await noJs.page.goto(origin + "/sites");
+      await noJs.page.locator("[data-runtime-panel] > summary").first().click();
+      assert.equal(await noJs.page.locator("[data-runtime-panel][open] .runtime-inline-body").isVisible(), true);
+      assert.equal(await noJs.page.locator("[data-runtime-panel][open] .runtime-inline-body").evaluate(element => getComputedStyle(element).position), "static");
     });
     console.log(JSON.stringify({checks: results.length, passed: results, screenshots: outputDir}));
   } finally {

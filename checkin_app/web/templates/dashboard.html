@@ -1,13 +1,20 @@
 {% extends 'base.html' %}
-{% block title %}运行概览 · 签到管理{% endblock %}
-{% block content %}
+{% block title %}运行概览 · 签到管理{% endblock %}{% block content %}
   <div class="page-heading">
     <div>
-      <p class="eyebrow">CHECKIN</p>
+      <div class="page-badge">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span>每日调度监控台</span>
+      </div>
       <h1>运行概览</h1>
       <p class="muted">每个站点按自己的时区统计今日签到，奖励仅计算已确认部分。</p>
     </div>
-    <a class="button" href="/accounts">管理账号 →</a>
+    <div class="heading-actions">
+      <a class="button primary" href="/accounts">
+        <span>管理账号</span>
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+      </a>
+    </div>
   </div>
   {% include '_stats.html' %}
 {% endblock %}

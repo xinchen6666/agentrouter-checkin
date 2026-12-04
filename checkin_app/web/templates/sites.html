@@ -4,30 +4,58 @@
 {% block content %}
   <div class="page-heading">
     <div>
-      <p class="eyebrow">SITES</p>
+      <div class="page-badge">
+        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/></svg>
+        <span>协议与网络边界</span>
+      </div>
       <h1>站点配置</h1>
       <p class="muted">内置站点域名契约由种子保护，可配置代理、退出方法与启停；自定义站点仅允许 HTTPS 域名。有历史证据的站点请停用，不要删除。</p>
     </div>
+    <div class="heading-actions">
+      <button type="button" class="primary" data-open-add-site>
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <span>添加自定义站点</span>
+      </button>
+    </div>
   </div>
   {% include '_sites.html' %}
-  <div id="site-editor">
+  <div id="site-editor" class="drawer-host{% if editing %} is-open{% endif %}" data-drawer-host>
     {% if editing %}
       {% with site=editing %}
         {% include '_site_editor.html' %}
       {% endwith %}
     {% endif %}
   </div>
-  <section class="panel">
-    <h2>添加 / 更新自定义站点</h2>
-    <p class="muted">修改已有配置请优先使用列表的编辑按钮，避免漏填备用域名或覆盖原字段。</p>
-    <form method="post" action="/sites" hx-post="/sites" hx-target="#site-list" hx-swap="outerHTML"
-          hx-disabled-elt="find button">
-      {{ form_tokens(csrf_token) }}
-      {% with site=none %}
-        {% include '_site_fields.html' %}
-      {% endwith %}
-      <button class="primary" type="submit">保存站点</button>
-      <span class="htmx-indicator" role="status">正在保存…</span>
-    </form>
+  <section class="panel" id="add-site-section">
+    <details id="add-site-details" class="accordion-card">
+      <summary class="accordion-summary">
+        <span class="accordion-title">
+          <span class="accordion-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
+          </span>
+          <span>添加 / 更新自定义站点</span>
+        </span>
+        <span class="accordion-chevron" aria-hidden="true">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </span>
+      </summary>
+      <div class="accordion-body">
+        <p class="muted">修改已有配置请优先使用列表的编辑按钮，避免漏填备用域名或覆盖原字段。</p>
+        <form method="post" action="/sites" hx-post="/sites" hx-target="#site-list" hx-swap="outerHTML"
+              hx-disabled-elt="find button">
+          {{ form_tokens(csrf_token) }}
+          {% with site=none %}
+            {% include '_site_fields.html' %}
+          {% endwith %}
+          <div class="form-actions">
+            <button class="primary btn-with-spinner" type="submit">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span>保存站点</span>
+            </button>
+            <span class="htmx-indicator sr-only" role="status">正在保存…</span>
+          </div>
+        </form>
+      </div>
+    </details>
   </section>
 {% endblock %}

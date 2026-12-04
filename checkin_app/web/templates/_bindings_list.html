@@ -1,9 +1,18 @@
 {% from '_form_macros.html' import form_tokens %}
 <section id="bindings-list" class="panel"{% if bindings_oob %} hx-swap-oob="outerHTML"{% endif %}>
-  <h2>已绑定身份列表</h2>
-  <p class="muted">管理员可执行签到、暂停与恢复。停用后 Bot 不再响应该身份；删除后需重新绑定。</p>
+  <div class="section-heading">
+    <div class="section-title-group">
+      <span class="section-icon" aria-hidden="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>
+      </span>
+      <div>
+        <h2>已绑定身份列表</h2>
+        <small>管理员可执行签到、暂停与恢复。停用后 Bot 不再响应该身份；删除后需重新绑定。</small>
+      </div>
+    </div>
+  </div>
   {% if notice %}
-    <p class="notice" role="status">{{ notice }}</p>
+    <p class="notice" role="status" data-toast-sync>{{ notice }}</p>
   {% endif %}
   <div class="table-scroll">
     <table>
@@ -32,7 +41,7 @@
               <span class="badge {{ 'ok' if binding.is_admin else '' }}">{{ '管理员' if binding.is_admin else '仅查询' }}</span>
             </td>
             <td>
-              <span class="badge {{ 'ok' if binding.enabled else 'warn' }}">{{ '已启用' if binding.enabled else '已停用' }}</span>
+              <span class="badge {{ 'ok' if binding.enabled else 'warn' }}"><span class="badge-dot" aria-hidden="true"></span>{{ '已启用' if binding.enabled else '已停用' }}</span>
               <small>{{ binding.created_at | display_time }}</small>
             </td>
             <td>
@@ -40,19 +49,19 @@
                 <form method="post" action="/binding/{{ binding.id }}/admin" hx-post="/binding/{{ binding.id }}/admin"
                       hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button">
                   {{ form_tokens(csrf_token) }}
-                  <button type="submit">{{ '撤销管理员' if binding.is_admin else '设为管理员' }}</button>
+                  <button class="btn-sm" type="submit">{{ '撤销管理员' if binding.is_admin else '设为管理员' }}</button>
                 </form>
                 <form method="post" action="/binding/{{ binding.id }}/toggle" hx-post="/binding/{{ binding.id }}/toggle"
                       hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button">
                   {{ form_tokens(csrf_token) }}
-                  <button type="submit">{{ '停用绑定' if binding.enabled else '启用绑定' }}</button>
+                  <button class="btn-sm" type="submit">{{ '停用绑定' if binding.enabled else '启用绑定' }}</button>
                 </form>
                 <form method="post" action="/binding/{{ binding.id }}/delete" hx-post="/binding/{{ binding.id }}/delete"
                       hx-target="#bindings-list" hx-swap="outerHTML" hx-disabled-elt="find button"
                       hx-confirm="确认删除此绑定身份？删除后需要重新绑定。" data-confirm-label="确认删除"
                       data-confirm-subject="{{ binding.display_name or binding.user_id }}">
                   {{ form_tokens(csrf_token) }}
-                  <button class="danger" type="submit">删除绑定</button>
+                  <button class="danger btn-sm btn-ghost-danger" type="submit">删除绑定</button>
                 </form>
               </div>
             </td>
