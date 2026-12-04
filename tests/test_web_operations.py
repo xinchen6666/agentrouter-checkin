@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
 from sqlmodel import select
 
+import checkin_app.web as web_package
 from checkin_app.core.errors import SafeUserError
 from checkin_app.core.notifications import NotificationService
 from checkin_app.infra.models import AccountModel, NotificationOutboxModel, RunLogModel, SiteModel
@@ -257,8 +259,6 @@ def test_dashboard_and_notification_gets_show_health_without_outbox_payload_or_d
 
 
 def test_accounts_site_query_filter_and_enhanced_controls_keep_csp_clean(web):
-    from pathlib import Path as _Path
-
     add(web)
     web.accounts.create_account(name="any-one", site_key="anyrouter", credentials={"auth_type": "session"})
 
@@ -272,8 +272,10 @@ def test_accounts_site_query_filter_and_enhanced_controls_keep_csp_clean(web):
     assert 'data-cookie-parse-hint' in page.text and 'data-filter-state="attention"' in page.text
     assert 'data-filter-search' in page.text
 
-    templates_dir = _Path(__file__).resolve().parents[1] / "checkin_app" / "web" / "templates"
-    for tpl in templates_dir.glob("*.html"):
+    templates_dir = Path(web_package.__file__).resolve().parent / "templates"
+    templates = sorted(templates_dir.glob("*.html"))
+    assert templates, f"No packaged templates found in {templates_dir}"
+    for tpl in templates:
         body = tpl.read_text(encoding="utf-8")
         assert "style=" not in body, f"inline style breaks strict CSP in {tpl.name}"
         if tpl.name != "base.html":
