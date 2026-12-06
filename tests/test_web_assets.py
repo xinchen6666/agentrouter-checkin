@@ -70,7 +70,7 @@ def _vary(response):
     return {item.strip().lower() for item in response.headers.get("vary", "").split(",")}
 
 
-@pytest.mark.parametrize("name", ["app.css", "app.js", "schedules.css", "schedules.js", "htmx.min.js"])
+@pytest.mark.parametrize("name", ["app.css", "app.js", "login.js", "theme.js", "schedules.css", "schedules.js", "htmx.min.js"])
 def test_static_url_hashes_real_content(assets, name):
     content = (assets.root / "static" / name).read_bytes()
     expected = hashlib.sha256(content).hexdigest()[:VERSION_LENGTH]

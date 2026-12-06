@@ -10,11 +10,15 @@
   {# Apply a saved theme before rendering. An external script keeps the CSP strict. #}
   <script src="{{ static_url('theme.js') }}"></script>
   <link rel="stylesheet" href="{{ static_url('app.css') }}">
+  {% if login_page %}
+  <script src="{{ static_url('login.js') }}" defer></script>
+  {% else %}
   <link rel="stylesheet" href="{{ static_url('schedules.css') }}">
-  {% block head_extra %}{% endblock %}
   <script src="{{ static_url('htmx.min.js') }}" defer></script>
   <script src="{{ static_url('app.js') }}" defer></script>
   <script src="{{ static_url('schedules.js') }}" defer></script>
+  {% endif %}
+  {% block head_extra %}{% endblock %}
 </head>
 <body class="{% block body_class %}console-shell{% endblock %}">
   <a class="skip-link" href="#main">跳到主要内容</a>

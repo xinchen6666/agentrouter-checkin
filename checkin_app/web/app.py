@@ -276,7 +276,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     limiter = LoginRateLimiter()
     # Login page assets only; every business route stays strictly authenticated.
     _LOGIN_PATHS = {"/login", "/logout"}
-    _PUBLIC_ASSETS = {"theme.js", "login.css", "login.js", "favicon.svg", "app.css"}
+    _PUBLIC_ASSETS = {"theme.js", "login.js", "favicon.svg", "app.css"}
 
     def secure_cookie(request: Request) -> bool:
         return bool(settings.public_base_url and settings.public_base_url.startswith("https://")) or request.url.scheme == "https"
@@ -343,7 +343,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return templates.TemplateResponse(request=request, name=name, context={
             "csrf_token": request.state.csrf_token, "active": request.url.path,
             "admin_username": settings.admin_username if login_enabled else None,
-            "login_enabled": login_enabled, **context,
+            "login_enabled": login_enabled, "login_page": name == "login.html", **context,
         }, status_code=status_code, headers=headers)
 
     def get_services(request: Request) -> WebServices:

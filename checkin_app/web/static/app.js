@@ -237,26 +237,6 @@ function applyCompletion() {
   }
 }
 
-/* ---------- Console login page ---------- */
-function initialiseLogin(root) {
-  const scope = root && root.querySelectorAll ? root : document;
-  const form = scope.querySelector("[data-auth-form]");
-  if (!form || form.dataset.loginReady === "true") return;
-  form.dataset.loginReady = "true";
-  const error = scope.querySelector("[data-auth-error]");
-  if (error) {
-    // The server rendered a failure: replay the shake once, then let the user retry.
-    form.classList.add("is-shaking");
-    setTimeout(function () { form.classList.remove("is-shaking"); }, 420);
-  }
-  form.addEventListener("submit", function () {
-    const submit = form.querySelector("[data-auth-submit]");
-    if (submit) submit.classList.add("is-busy");
-  });
-  const username = form.querySelector("[data-auth-username]");
-  if (username && !error && username.focus) username.focus({preventScroll: true});
-}
-
 function restoreBackground() {
   for (const [element, wasInert] of inertBackground) element.inert = wasInert;
   inertBackground.clear();
@@ -886,7 +866,6 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   for (const form of document.querySelectorAll("form")) initialiseAuth(form);
   initialisePlatformTabs(document);
-  initialiseLogin(document);
   for (const host of document.querySelectorAll("[data-drawer-host].is-open")) openDrawerHost(host);
   applyAccountFilter();
   applyCompletion();

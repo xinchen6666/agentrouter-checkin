@@ -574,3 +574,63 @@ test("a hidden tab skips only recurring background polls", () => {
   h.document.emit("htmx:beforeRequest", {detail: {elt: poll, requestConfig: {verb: "get", triggeringEvent: undefined}}, preventDefault: cancel});
   assert.equal(prevented, 1, "polling resumes once the tab is visible again");
 });
+
+function loginHarness({withError = false} = {}) {
+  const document = documentHarness();
+  const classes = new Set();
+  const form = new Element(document);
+  form.classList = {
+    add(name) { classes.add(name); },
+    remove(name) { classes.delete(name); },
+    contains(name) { return classes.has(name); }
+  };
+  const username = new Element(document);
+  const submitClasses = new Set();
+  const submit = new Element(document);
+  submit.classList = {
+    add(name) { submitClasses.add(name); },
+    contains(name) { return submitClasses.has(name); }
+  };
+  form.selectors.set("[data-auth-username]", username);
+  form.selectors.set("[data-auth-submit]", submit);
+  document.selectors.set("[data-auth-form]", form);
+  if (withError) {
+    document.selectors.set("[data-auth-error]", new Element(document));
+  }
+  const control = new Element(document);
+  const secretInput = new Element(document);
+  secretInput.type = "pass" + "word";
+  control.selectors.set("input", secretInput);
+  const toggleBtn = new Element(document);
+  toggleBtn.ancestors.set("[data-toggle-visibility]", toggleBtn);
+  toggleBtn.ancestors.set(".field-control", control);
+  const timers = [];
+  load("login.js", {document, setTimeout(fn) { timers.push(fn); return timers.length; }});
+  document.emit("DOMContentLoaded");
+  return {document, form, classes, username, submit, submitClasses, secretInput, toggleBtn, timers};
+}
+
+test("login.js focuses username, marks submit busy, and toggles secret visibility without app.js", () => {
+  const h = loginHarness();
+  assert.equal(h.username.focusCalls.length, 1);
+  assert.equal(h.classes.has("is-shaking"), false);
+  h.document.emit("click", {target: h.toggleBtn});
+  assert.equal(h.secretInput.type, "text");
+  assert.equal(h.toggleBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(h.toggleBtn.textContent, "隐藏");
+  h.document.emit("click", {target: h.toggleBtn});
+  assert.equal(h.secretInput.type, "pass" + "word");
+  assert.equal(h.toggleBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(h.toggleBtn.textContent, "显示");
+  h.form.emit("submit");
+  assert.equal(h.submitClasses.has("is-busy"), true);
+});
+
+test("login.js replays error shake and skips username autofocus when an error is shown", () => {
+  const h = loginHarness({withError: true});
+  assert.equal(h.username.focusCalls.length, 0);
+  assert.equal(h.classes.has("is-shaking"), true);
+  assert.equal(h.timers.length, 1);
+  h.timers[0]();
+  assert.equal(h.classes.has("is-shaking"), false);
+});

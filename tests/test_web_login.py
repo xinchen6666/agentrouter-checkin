@@ -81,8 +81,41 @@ def test_business_api_still_rejects_unauthenticated_requests(login):
 
 
 def test_login_page_assets_are_public_but_other_assets_are_not(login):
-    for asset in ("theme.js", "app.css", "favicon.svg"):
-        assert login.client.get(f"/static/{asset}").status_code == 200
+    from html.parser import HTMLParser
+
+    class AssetParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.urls: list[str] = []
+            self.has_inline_style = False
+            self.has_inline_script = False
+
+        def handle_starttag(self, tag, attrs):
+            mapping = dict(attrs)
+            if "style" in mapping:
+                self.has_inline_style = True
+            if tag == "script":
+                if "src" in mapping:
+                    self.urls.append(mapping["src"])
+                else:
+                    self.has_inline_script = True
+            elif tag == "link" and mapping.get("rel") in {"stylesheet", "icon"} and "href" in mapping:
+                self.urls.append(mapping["href"])
+
+    page = login.client.get("/login")
+    assert page.status_code == 200
+    parser = AssetParser()
+    parser.feed(page.text)
+    assert not parser.has_inline_style and not parser.has_inline_script
+    names = {url.split("?")[0].removeprefix("/static/") for url in parser.urls}
+    assert names == {"theme.js", "login.js", "app.css", "favicon.svg"}
+    # Every asset referenced by /login must load cleanly without auth headers.
+    for url in parser.urls:
+        response = login.client.get(url, follow_redirects=False)
+        assert response.status_code == 200, url
+    # Console-only assets remain strictly gated behind authentication.
+    for private_asset in ("app.js", "htmx.min.js", "schedules.css", "schedules.js"):
+        assert login.client.get(f"/static/{private_asset}", follow_redirects=False).status_code == 303
 
 
 def test_wrong_credentials_are_indistinguishable_and_never_leak(login):

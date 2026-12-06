@@ -3,10 +3,33 @@
 {% block body_class %}auth-shell{% endblock %}
 {% block shell %}
 <main id="main" class="auth-main" tabindex="-1">
+  <div class="auth-topbar">
+    <div class="theme-control auth-theme" data-theme-control hidden>
+      <div class="theme-segmented" role="group" aria-label="页面配色">
+        <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" title="跟随系统">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+          <span class="theme-seg-label">系统</span>
+        </button>
+        <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false" title="浅色模式">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <span class="theme-seg-label">浅色</span>
+        </button>
+        <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false" title="深色模式">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span class="theme-seg-label">深色</span>
+        </button>
+      </div>
+      <select class="theme-select-sr" data-theme-picker aria-label="页面配色" tabindex="-1" aria-hidden="true">
+        <option value="system">跟随系统</option>
+        <option value="light">浅色模式</option>
+        <option value="dark">深色模式</option>
+      </select>
+    </div>
+  </div>
   <div class="auth-layout">
     <section class="auth-stage" aria-hidden="true">
       <div class="auth-stage-glow"></div>
-      <svg class="route-map" viewBox="0 0 420 320" fill="none" preserveAspectRatio="xMidYMid meet">
+      <svg class="route-map" viewBox="0 0 440 330" fill="none" preserveAspectRatio="xMidYMid meet">
         <defs>
           <linearGradient id="pulse-a" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0%" stop-color="var(--accent)" stop-opacity="0"/>
@@ -15,11 +38,11 @@
           </linearGradient>
         </defs>
         <g class="route-wires" stroke="var(--line-strong)" stroke-width="1.2">
-          <path id="wire-1" d="M70 72 C 150 72, 150 160, 210 160"/>
-          <path id="wire-2" d="M70 160 L 210 160"/>
-          <path id="wire-3" d="M70 248 C 150 248, 150 160, 210 160"/>
-          <path id="wire-4" d="M210 160 C 280 160, 280 96, 350 96"/>
-          <path id="wire-5" d="M210 160 C 280 160, 280 224, 350 224"/>
+          <path id="wire-1" d="M76 68 C 156 68, 156 156, 220 156"/>
+          <path id="wire-2" d="M76 156 L 220 156"/>
+          <path id="wire-3" d="M76 244 C 156 244, 156 156, 220 156"/>
+          <path id="wire-4" d="M220 156 C 292 156, 292 94, 364 94"/>
+          <path id="wire-5" d="M220 156 C 292 156, 292 218, 364 218"/>
         </g>
         <g class="route-pulses" stroke="url(#pulse-a)" stroke-width="2.4" stroke-linecap="round">
           <use href="#wire-1" class="pulse pulse-1"/>
@@ -29,23 +52,29 @@
           <use href="#wire-5" class="pulse pulse-5"/>
         </g>
         <g class="route-nodes">
-          <g class="node" transform="translate(70 72)">
+          <g class="node" transform="translate(76 68)">
             <circle r="13" class="node-ring"/><circle r="5" class="node-core"/>
+            <text y="28" class="node-label">AgentRouter</text>
           </g>
-          <g class="node" transform="translate(70 160)">
+          <g class="node" transform="translate(76 156)">
             <circle r="13" class="node-ring"/><circle r="5" class="node-core"/>
+            <text y="28" class="node-label">AnyRouter</text>
           </g>
-          <g class="node" transform="translate(70 248)">
+          <g class="node" transform="translate(76 244)">
             <circle r="13" class="node-ring"/><circle r="5" class="node-core"/>
+            <text y="28" class="node-label">NewAPI</text>
           </g>
-          <g class="node node-hub" transform="translate(210 160)">
+          <g class="node node-hub" transform="translate(220 156)">
             <circle r="24" class="node-halo"/><circle r="16" class="node-ring"/><circle r="6" class="node-core"/>
+            <text y="40" class="node-label">密文金库</text>
           </g>
-          <g class="node" transform="translate(350 96)">
+          <g class="node" transform="translate(364 94)">
             <circle r="13" class="node-ring"/><circle r="5" class="node-core"/>
+            <text y="28" class="node-label">飞书</text>
           </g>
-          <g class="node" transform="translate(350 224)">
+          <g class="node" transform="translate(364 218)">
             <circle r="13" class="node-ring"/><circle r="5" class="node-core"/>
+            <text y="28" class="node-label">Telegram</text>
           </g>
         </g>
       </svg>
