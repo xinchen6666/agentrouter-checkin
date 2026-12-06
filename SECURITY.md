@@ -8,7 +8,7 @@
 
 | 版本 | 支持状态 | 运行时基线 |
 | --- | :---: | --- |
-| `0.1.x`（当前 `0.1.0a1`） | 支持 | Linux `x86_64` · CPython `3.12` · Docker Compose v2 |
+| `0.2.x`（当前 `0.2.0`） | 支持 | Linux `x86_64` · CPython `3.12` · Docker Compose v2 |
 
 ---
 

@@ -1,0 +1,78 @@
+# Example Caddy v2 configuration for agentrouter-checkin.
+# Replace checkin.example.com with your real HTTPS domain.
+# Store files containing secrets (such as ADMIN_TOKEN) with chmod 600 root:root.
+#
+# Compression is strictly scoped to /static/* so HTML responses containing CSRF
+# tokens or binding codes are never compressed (BREACH mitigation).
+
+# ---------------------------------------------------------------------------
+# Mode A (Default): Caddy HTTP Basic Auth + injected X-Admin-Token
+# Use this when ADMIN_USERNAME / ADMIN_PASSWORD_HASH are NOT set in .env.
+# ---------------------------------------------------------------------------
+checkin.example.com {
+	basic_auth {
+		# Generate hash with: caddy hash-password
+		admin $2a$14$replace-with-output-of-caddy-hash-password
+	}
+
+	request_body {
+		max_size 64KB
+	}
+
+	@static path /static/*
+	handle @static {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:8000 {
+			header_up X-Admin-Token "replace-with-same-ADMIN_TOKEN-as-env"
+			header_up -Authorization
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			flush_interval -1
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:8000 {
+			header_up X-Admin-Token "replace-with-same-ADMIN_TOKEN-as-env"
+			header_up -Authorization
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			flush_interval -1
+		}
+	}
+}
+
+# ---------------------------------------------------------------------------
+# Mode B (Optional): Built-in /login page (Argon2id + HttpOnly session cookie)
+# Use this when BOTH ADMIN_USERNAME and ADMIN_PASSWORD_HASH are set in .env.
+# Strip any client-supplied X-Admin-Token so browsers authenticate via /login.
+# ---------------------------------------------------------------------------
+# checkin.example.com {
+# 	request_body {
+# 		max_size 64KB
+# 	}
+#
+# 	@static path /static/*
+# 	handle @static {
+# 		encode zstd gzip
+# 		reverse_proxy 127.0.0.1:8000 {
+# 			header_up -X-Admin-Token
+# 			header_up Host {host}
+# 			header_up X-Forwarded-Proto {scheme}
+# 			flush_interval -1
+# 		}
+# 	}
+#
+# 	handle {
+# 		reverse_proxy 127.0.0.1:8000 {
+# 			header_up -X-Admin-Token
+# 			header_up Host {host}
+# 			header_up X-Forwarded-Proto {scheme}
+# 			flush_interval -1
+# 		}
+# 	}
+# }

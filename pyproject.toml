@@ -1,6 +1,6 @@
 [project]
 name = "agentrouter-checkin"
-version = "0.1.0a1"
+version = "0.2.0"
 description = "Single-instance AgentRouter and AnyRouter check-in manager with conservative verification"
 readme = "README.md"
 license = "MIT"
@@ -9,7 +9,7 @@ authors = [{name = "xinchen6666"}]
 requires-python = ">=3.12,<3.13"
 keywords = ["agentrouter", "anyrouter", "newapi", "checkin", "fastapi", "feishu", "telegram"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Environment :: Web Environment",
   "Framework :: FastAPI",
   "Intended Audience :: System Administrators",

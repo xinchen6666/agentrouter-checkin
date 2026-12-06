@@ -44,8 +44,8 @@
 ---
 
 > [!IMPORTANT]
-> **版本状态：`v0.1.0a1`（Alpha 开发预览版 · Python 模块名 `checkin_app`）**
-> 本版本带有完整离线回归套件（涵盖协议核验、真实 WAL 并发竞争、硬崩溃恢复、Web/Bot 批次及通知配置）。当前源码新增站点本地时间、持久任务进度、SQL 账户日统计、通知健康与保守维护工具；浏览器 WAF 兜底仅预留默认关闭的安全契约。部署后的连通性与 7 天观察仍须按 **[生产部署与上线验收指南](docs/DEPLOYMENT.md)** 实测，离线通过不等于真实账号/强 WAF 已验收。
+> **当前版本：`v0.2.0`（Python 模块名 `checkin_app` · 详细更新见 [发版说明](docs/RELEASE_NOTES.md) 与 [CHANGELOG](CHANGELOG.md)）**
+> 本版本完成了管理台视觉与交互全面重构、可选管理员登录页（Argon2id + 签名会话）、只读体检工具 `doctor`、每日可视化定时调度器、SQLite v4 索引优化与通知健康看板，并配套完整离线回归套件。浏览器 WAF 兜底仅预留默认关闭的安全契约；首次上线请按 **[生产部署与上线验收指南](docs/DEPLOYMENT.md)** 完成连通性探测与备份演练。
 
 ---
 
@@ -107,8 +107,8 @@ agentrouter-checkin/
 │   ├── core/                  # 唯一执行入口 CheckinRunner、防洪峰调度器 CheckinScheduler、公开业务门面
 │   ├── notify/                # Outbox 分发器、飞书卡片/Webhook 发送器、Telegram 发送器、脱敏格式化
 │   ├── bot/                   # Web 绑定门禁 BotAdminGate、持久去重 CommandRouter、飞书 WS / TG 轮询服务
-│   └── web/                   # FastAPI 路由、X-Admin-Token + 签名 CSRF、Jinja2 模板与内置 HTMX 2.0.11
-├── deploy/                    # Nginx HTTPS 反代配置模板 (nginx.conf) 与 SQLite 在线热备工具 (backup.py)
+│   └── web/                   # FastAPI 路由、X-Admin-Token / Argon2id 登录会话、签名 CSRF、Jinja2 模板与内置 HTMX 2.0.11
+├── deploy/                    # Nginx (nginx.conf) / Caddy (Caddyfile.example) 反代模板与 SQLite 在线热备工具 (backup.py)
 ├── scripts/                   # 连通性探针 (verify_links.py)、干净包验证 (check_release.py)、容器冒烟 (docker_smoke.py)
 ├── docs/                      # 生产部署手册 (DEPLOYMENT.md)、架构设计 (ARCHITECTURE.md)、版本记录 (RELEASE_NOTES.md)
 ├── tests/                     # 全离线单元、协议、WAL 并发、崩溃恢复与 Web/Bot/通知回归套件
@@ -167,15 +167,15 @@ docker build \
   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.12-slim \
   --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn \
   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-  -t agentrouter-checkin:0.1.0a1 .
+  -t agentrouter-checkin:0.2.0 .
 docker compose up -d --no-build
 ```
 
 </details>
 
-### 第 3 步：配置 Nginx HTTPS 反代鉴权
+### 第 3 步：配置 HTTPS 反代鉴权（Nginx 或 Caddy）
 
-容器仅监听本机 `127.0.0.1:8000`。由 Nginx 负责 HTTPS 与浏览器 Basic 登录，并在服务端注入私密 `X-Admin-Token`（完整说明见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)）：
+容器仅监听本机 `127.0.0.1:8000`。推荐由 **Nginx**（模板见 [deploy/nginx.conf](deploy/nginx.conf)）或 **Caddy**（模板见 [deploy/Caddyfile.example](deploy/Caddyfile.example)）负责 HTTPS 终止与前置鉴权，并在服务端覆盖注入私密 `X-Admin-Token`（完整步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)）：
 
 ```bash
 # 1. 创建浏览器管理员登录账号
@@ -200,19 +200,21 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 第 4 步（可选）：启用管理员登录页
 
-若不想依赖反代 Basic 登录，可在 `.env` 中同时配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`，管理台会提供专属登录页：
+若希望使用内置专属登录页而非浏览器原生 Basic Auth 弹窗，可在 `.env` 中同时配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`：
 
 ```bash
-# 本地生成 Argon2id 哈希；不要把明文密码或哈希提交进版本库
-python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('你的强密码'))"
+# 使用 getpass 交互式生成 Argon2id 哈希，避免明文密码留存 shell 历史；切勿提交进版本库
+docker compose exec -T checkin python -c \
+  "import getpass; from argon2 import PasswordHasher; print(PasswordHasher().hash(getpass.getpass('Admin password: ')))"
 ```
 
 ```dotenv
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
+SESSION_TTL_SECONDS=43200
 ```
 
-登录成功签发签名、带有效期的 `HttpOnly` 会话 Cookie 并轮换 CSRF；连续失败按来源限速，错误提示统一模糊。`X-Admin-Token` 通道继续有效，两者可并存；两项留空则行为与此前完全一致。详见 [部署手册 3.2](docs/DEPLOYMENT.md)。
+配置后执行 `docker compose up -d --force-recreate checkin` 生效。登录成功签发签名且带有效期的 `HttpOnly` 会话 Cookie 并轮换 CSRF；连续失败按来源限速，错误提示统一模糊。`X-Admin-Token` 通道继续有效，两者可并存；若完全切换至登录页，请按 [deploy/Caddyfile.example](deploy/Caddyfile.example) 或 [部署手册 3.3](docs/DEPLOYMENT.md) 移除反代 `basic_auth` 与令牌注入并剥离客户端 `X-Admin-Token`。
 
 ---
 

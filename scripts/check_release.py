@@ -68,7 +68,7 @@ def main(argv=None):
         run([python, "-m", "pytest", "-q", "-o", "asyncio_mode=auto", "-o", "asyncio_default_fixture_loop_scope=function", "-o", "pythonpath=.", "tests"], test_root, environment)
         # Rebuild the sdist with no network/build isolation, then verify install.
         run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation", "--force-reinstall", archive], target, environment)
-        run([python, "-c", "from importlib.metadata import version; assert version('agentrouter-checkin') == '0.1.0a1'; from checkin_app.web.app import create_app; print('sdist install: ok')"], target, environment)
+        run([python, "-c", "from importlib.metadata import version; assert version('agentrouter-checkin') == '0.2.0'; from checkin_app.web.app import create_app; print('sdist install: ok')"], target, environment)
         run([python, "-m", "pytest", "-q", "-o", "asyncio_mode=auto", "-o", "asyncio_default_fixture_loop_scope=function", "-o", "pythonpath=.", "tests"], test_root, environment)
         print("Clean wheel/sdist verification passed:", target)
     finally:

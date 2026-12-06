@@ -58,15 +58,19 @@ curl -fsS http://127.0.0.1:8000/healthz
 >   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.12-slim \
 >   --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn \
 >   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
->   -t agentrouter-checkin:0.1.0a1 .
+>   -t agentrouter-checkin:0.2.0 .
 > docker compose up -d --no-build
 > ```
 
 ---
 
-## 3. 配置 Nginx HTTPS 反代与双层鉴权
+## 3. 配置 HTTPS 反代与鉴权
 
-`compose.yaml` 仅将端口绑定在 `127.0.0.1:8000`。公网访问采用 **Nginx HTTP Basic Auth + 服务端注入 `X-Admin-Token` + 应用层签名 CSRF/Origin 校验**：
+`compose.yaml` 仅将端口绑定在 `127.0.0.1:8000`。支持 **Nginx** 或 **Caddy** 终止 HTTPS，并可选使用「反代 Basic Auth + `X-Admin-Token`」或「应用内置管理员登录页 `/login`」。
+
+### 3.1 Nginx 反代（默认双层鉴权）
+
+默认模式下，由 Nginx 负责 HTTPS 与浏览器 Basic 登录，并在服务端覆盖注入私密 `X-Admin-Token`（配合应用层签名 CSRF/Origin 校验）：
 
 1. **生成管理员密码文件**（Debian/Ubuntu 可安装 `apache2-utils`）：
    ```bash
@@ -96,13 +100,24 @@ curl -fsS http://127.0.0.1:8000/healthz
      sudo nginx -t && sudo systemctl reload nginx
      ```
 
-### 3.2 可选：启用管理员账号登录页
+### 3.2 Caddy v2 反代（自动 HTTPS）
+
+若使用 Caddy，可参考 [deploy/Caddyfile.example](../deploy/Caddyfile.example)：
+
+- **模式 A（默认 Basic Auth）**：启用 `basic_auth` 并在 `reverse_proxy` 中注入 `header_up X-Admin-Token "<与 .env 一致>"`、`header_up -Authorization`。
+- **模式 B（应用内置 `/login`）**：配置好 `.env` 中的 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后，移除 `basic_auth` 与令牌注入，并显式添加 `header_up -X-Admin-Token` 剥离客户端伪造头。
+- **压缩边界**：将 `encode zstd gzip` 限制在 `@static path /static/*` 块内，避免对包含 CSRF 令牌或绑定码的 HTML 响应启用压缩（BREACH 防护）。
+- 包含 `ADMIN_TOKEN` 的 Caddy 配置文件务必设为 `chmod 600`（`root:root`）。
+
+### 3.3 可选：启用管理员账号登录页
 
 默认只使用上面的反代令牌通道。若希望管理台自带登录页（无需反代 Basic Auth），在 `.env` 中**同时**配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`：
 
 ```bash
-# 在本地生成 Argon2id 哈希；不要把明文密码或哈希提交进版本库
-python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('你的强密码'))"
+# 使用 getpass 交互式生成 Argon2id 哈希，避免明文密码进入 shell 历史；
+# 可直接通过已启动容器运行（容器内已预装 argon2-cffi），切勿将明文或哈希提交进版本库
+docker compose exec -T checkin python -c \
+  "import getpass; from argon2 import PasswordHasher; print(PasswordHasher().hash(getpass.getpass('Admin password: ')))"
 ```
 
 ```dotenv
@@ -111,14 +126,16 @@ ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
 SESSION_TTL_SECONDS=43200
 ```
 
-两者都非空时登录页生效；留空则行为与此前完全一致（未认证返回 `401`）。要点：
+> **提示**：`.env` 中若包含 `$` 符号且通过 Compose 插值，在 `env_file` 模式下（本项目 `compose.yaml` 已通过 `env_file: .env` 挂载）直接原样写入单行 `ADMIN_PASSWORD_HASH=$argon2id$...` 即可，无需额外转义，写完后执行 `docker compose up -d --force-recreate checkin` 生效。
+
+两者都非空时登录页生效；留空则行为与此前完全一致（未认证返回 `401`，`/login` 返回 `404`）。要点：
 
 - 登录成功签发签名、带有效期、`HttpOnly` + `SameSite=Strict`（HTTPS 下 `Secure`）的会话 Cookie，并轮换 CSRF 令牌。
 - 连续失败按来源限速，限速期间即使密码正确也拒绝；错误提示统一模糊，不区分账号或密码错误。
-- `X-Admin-Token` 通道**继续有效**，可与登录页并存；因此既有的反代部署无需改动。
-- 登录页只放行必要静态资源；未认证的页面请求跳转登录页，HTMX 局部请求返回 `HX-Redirect` 整页跳转，业务接口严格拒绝。
+- `X-Admin-Token` 通道**继续有效**，可与登录页并存；若要完全切换到登录页认证，请在 Nginx/Caddy 中移除 `basic_auth` 与 `X-Admin-Token` 注入，并显式清除客户端传入的 `X-Admin-Token` 请求头。
+- 登录页仅放行必要的公开静态资源（`theme.js`、`login.js`、`app.css`、`favicon.svg`），业务控制台脚本（`htmx.min.js`、`app.js`、`schedules.js`）继续保持在鉴权边界内；未认证页面请求跳转 `/login`，HTMX 局部请求返回 `HX-Redirect` 整页跳转。
 
-### 3.1 前端资源与升级验收
+### 3.4 前端资源与升级验收
 
 - 随应用打包的 [模板](../checkin_app/web/templates/) 与 [静态资源](../checkin_app/web/static/) 没有独立前端构建步骤；修改工作树不会更新已安装的 wheel 或正在运行的旧镜像。升级须重新构建/安装应用并在允许的维护窗口重启，本文步骤不会代替备份与单实例约束。
 - CSS、JavaScript 与 favicon URL 使用内容 SHA256 前 20 位作为 `?v=`。仅鉴权成功、真实静态文件且版本唯一匹配的 `GET/HEAD` 成功响应可使用 `private, max-age=31536000, immutable`；无版本、错误版本、重复版本、HTML 与错误响应均保持 `no-store`。不要改成公共 CDN 缓存，也不要给 `/static` 配独立的免鉴权 alias/location。

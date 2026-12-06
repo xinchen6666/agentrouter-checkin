@@ -35,9 +35,9 @@ jobs:
       - name: Build and verify clean wheel and sdist
         run: python scripts/check_release.py
       - name: Build image with the same runtime lock
-        run: docker build --tag agentrouter-checkin:0.1.0a1 .
+        run: docker build --tag agentrouter-checkin:0.2.0 .
       - name: Temporary container health and offline Node fixture
-        run: python scripts/docker_smoke.py --image agentrouter-checkin:0.1.0a1
+        run: python scripts/docker_smoke.py --image agentrouter-checkin:0.2.0
       - name: Build release artifacts
         run: python -m build --no-isolation
       - uses: actions/upload-artifact@v4
