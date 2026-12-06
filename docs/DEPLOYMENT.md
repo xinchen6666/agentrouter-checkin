@@ -122,11 +122,12 @@ docker compose exec -T checkin python -c \
 
 ```dotenv
 ADMIN_USERNAME=admin
-ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
+# 务必用单引号包裹，避免 Docker Compose 将 $argon2id 误解析为环境变量
+ADMIN_PASSWORD_HASH='$argon2id$v=19$m=65536,t=3,p=4$...'
 SESSION_TTL_SECONDS=43200
 ```
 
-> **提示**：`.env` 中若包含 `$` 符号且通过 Compose 插值，在 `env_file` 模式下（本项目 `compose.yaml` 已通过 `env_file: .env` 挂载）直接原样写入单行 `ADMIN_PASSWORD_HASH=$argon2id$...` 即可，无需额外转义，写完后执行 `docker compose up -d --force-recreate checkin` 生效。
+> **提示**：Docker Compose v2 会对 `.env` 中未加单引号的 `$` 做变量插值，因此 `ADMIN_PASSWORD_HASH` **必须使用单引号包裹**。配置后执行 `docker compose up -d --force-recreate checkin` 生效；登录管理台后可直接在左下角管理员卡片中在线修改账号名与密码（Argon2id 密文落库，重启保留；如需应急恢复，替换 `.env` 中哈希并重启即可覆盖）。
 
 两者都非空时登录页生效；留空则行为与此前完全一致（未认证返回 `401`，`/login` 返回 `404`）。要点：
 

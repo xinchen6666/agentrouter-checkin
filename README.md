@@ -210,7 +210,8 @@ docker compose exec -T checkin python -c \
 
 ```dotenv
 ADMIN_USERNAME=admin
-ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
+# 务必用单引号包裹，避免 Docker Compose 将 $argon2id 误解析为环境变量
+ADMIN_PASSWORD_HASH='$argon2id$v=19$m=65536,t=3,p=4$...'
 SESSION_TTL_SECONDS=43200
 ```
 
