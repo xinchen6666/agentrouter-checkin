@@ -367,6 +367,9 @@ main{
   background:var(--accent-soft);color:var(--accent);
 }
 .two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+/* The overview pairs a wide site table with a narrower health column: give the
+   table more room so its reward columns stay visible without scrolling. */
+.two-col.two-col-wide{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
 /* Grid children must be allowed to shrink below their content width, otherwise
    a wide table stretches the whole column past a 320px viewport. */
 .two-col>*,.bento>*,.stats-side{min-width:0}
