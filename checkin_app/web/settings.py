@@ -13,6 +13,12 @@ class WebSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", populate_by_name=True, hide_input_in_errors=True)
 
     admin_token: SecretStr | None = Field(default=None, validation_alias="ADMIN_TOKEN")
+    # Optional console login. When both are set, the Web UI also accepts a
+    # username/Argon2id password and issues a signed session cookie; the
+    # reverse-proxy X-Admin-Token channel stays valid either way.
+    admin_username: str | None = Field(default=None, validation_alias="ADMIN_USERNAME")
+    admin_password_hash: SecretStr | None = Field(default=None, validation_alias="ADMIN_PASSWORD_HASH")
+    session_ttl_seconds: int = Field(default=43200, ge=300, le=604800, validation_alias="SESSION_TTL_SECONDS")
     db_url: str = Field(default="sqlite:///data/checkin.db", validation_alias=AliasChoices("DB_URL", "CHECKIN_DATABASE_URL"), repr=False)
     secret_key_path: Path = Field(default=Path("data/.secret.key"), validation_alias="SECRET_KEY_PATH")
     instance_lock_path: Path = Field(default=Path("data/.web.lock"), validation_alias="INSTANCE_LOCK_PATH")
@@ -80,3 +86,10 @@ class WebSettings(BaseSettings):
 
     def configured_token(self) -> str:
         return self.admin_token.get_secret_value() if self.admin_token else ""
+
+    def configured_password_hash(self) -> str:
+        return self.admin_password_hash.get_secret_value() if self.admin_password_hash else ""
+
+    def login_enabled(self) -> bool:
+        """Console login is opt-in: both a username and a hash must be present."""
+        return bool((self.admin_username or "").strip() and self.configured_password_hash().strip())

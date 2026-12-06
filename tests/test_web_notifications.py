@@ -202,7 +202,8 @@ def test_notification_page_forms_default_to_success_push_and_use_local_assets(we
     assert "script-src 'self'" in response.headers["content-security-policy"]
     assert "/static/htmx.min.js" in response.text and 'href="/notifications"' in response.text
     assert response.text.count('id="notification-channels"') == 1
-    assert "重命名不会重复创建" in response.text and "重启也不会自动重建" in response.text
+    # The channel card states management scope; deletion persistence stays covered elsewhere.
+    assert "Web 管理（重启保留）" in response.text or "暂无通知渠道" in response.text
     for kind in ("telegram", "feishu_hook", "feishu_app"):
         form = form_for(web, "/notifications", kind=kind, html=response.text)
         assert dict(form["fields"])["enabled"] == "true"

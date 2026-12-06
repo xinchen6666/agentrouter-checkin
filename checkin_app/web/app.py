@@ -12,7 +12,7 @@ import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, Form, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -28,6 +28,8 @@ from checkin_app.web import runtime as assembly
 from checkin_app.web.assets import AssetURLs, IMMUTABLE_CACHE_CONTROL, StaticAssets, merge_vary
 from checkin_app.web.runtime import InstanceLock, WebServices
 from checkin_app.web.schedules import ScheduleInput, schedule_view
+from checkin_app.web.session import (SESSION_COOKIE, AdminCredentials, LoginRateLimiter,
+                                     SessionSigner)
 from checkin_app.web.settings import WebSettings
 from checkin_app.web.timefmt import display_schedule_time, display_time
 
@@ -267,20 +269,53 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         expected = hmac.new(csrf_key, nonce.encode("utf-8"), hashlib.sha256).hexdigest()
         return _equal(signature, expected)
 
+    login_enabled = settings.login_enabled()
+    signer = SessionSigner(csrf_key, ttl_seconds=settings.session_ttl_seconds)
+    admin_auth = (AdminCredentials(settings.admin_username.strip(), settings.configured_password_hash().strip())
+                  if login_enabled else None)
+    limiter = LoginRateLimiter()
+    # Login page assets only; every business route stays strictly authenticated.
+    _LOGIN_PATHS = {"/login", "/logout"}
+    _PUBLIC_ASSETS = {"theme.js", "login.css", "login.js", "favicon.svg", "app.css"}
+
+    def secure_cookie(request: Request) -> bool:
+        return bool(settings.public_base_url and settings.public_base_url.startswith("https://")) or request.url.scheme == "https"
+
+    def login_redirect(request: Request) -> RedirectResponse:
+        target = request.url.path
+        if request.url.query:
+            target += "?" + request.url.query
+        response = RedirectResponse("/login?next=" + quote(target, safe=""), status_code=303)
+        return response
+
     @app.middleware("http")
     async def proxy_auth(request: Request, call_next):
         token = settings.configured_token()
-        public_health = request.url.path == "/healthz" and request.method == "GET"
+        path = request.url.path
+        public_health = path == "/healthz" and request.method == "GET"
+        login_route = login_enabled and path in _LOGIN_PATHS
+        login_asset = login_enabled and path.startswith("/static/") and path[len("/static/"):].split("?")[0] in _PUBLIC_ASSETS
         authenticated = False
         supplied = request.headers.getlist("x-admin-token")
+        proxy_ok = len(supplied) == 1 and _equal(supplied[0], token) if token.strip() else False
+        session = signer.verify(request.cookies.get(SESSION_COOKIE, "")) if login_enabled else None
         if not public_health and not token.strip():
             response = JSONResponse({"detail": "ADMIN_TOKEN is not configured"}, status_code=503)
-        elif not public_health and (len(supplied) != 1 or not _equal(supplied[0], token)):
-            response = JSONResponse({"detail": "Administrator authentication required"}, status_code=401)
+        elif not public_health and not login_route and not login_asset and not proxy_ok and session is None:
+            if login_enabled:
+                # A partial HTMX swap must never embed the login page: tell the
+                # client to navigate the whole window instead.
+                if request.headers.get("hx-request") == "true":
+                    response = Response("", status_code=401, headers={"HX-Redirect": "/login"})
+                else:
+                    response = login_redirect(request)
+            else:
+                response = JSONResponse({"detail": "Administrator authentication required"}, status_code=401)
         else:
-            authenticated = not public_health
+            authenticated = not public_health and not login_route
             old_csrf = request.cookies.get(_CSRF_COOKIE, "")
             request.state.csrf_token = old_csrf if valid_csrf(old_csrf) else signed_csrf()
+            request.state.identity = session.username if session else ("proxy" if proxy_ok else None)
             if request.method not in {"GET", "HEAD", "OPTIONS"} and len(await request.body()) > 65536:
                 response = JSONResponse({"detail": "Request body is too large"}, status_code=413)
             else:
@@ -288,8 +323,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
             static_response = (request.method in {"GET", "HEAD"} and response.status_code in {200, 304}
                                and bool(getattr(request.state, "static_asset", None)))
             if not public_health and not static_response and old_csrf != request.state.csrf_token:
-                secure = bool(settings.public_base_url and settings.public_base_url.startswith("https://")) or request.url.scheme == "https"
-                response.set_cookie(_CSRF_COOKIE, request.state.csrf_token, httponly=True, secure=secure, samesite="strict", path="/")
+                response.set_cookie(_CSRF_COOKIE, request.state.csrf_token, httponly=True, secure=secure_cookie(request), samesite="strict", path="/")
         static_asset = getattr(request.state, "static_asset", None)
         real_static = (authenticated and request.method in {"GET", "HEAD"}
                        and response.status_code in {200, 304} and bool(static_asset))
@@ -307,7 +341,9 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
 
     def render(request: Request, name: str, *, status_code: int = 200, headers: dict | None = None, **context):
         return templates.TemplateResponse(request=request, name=name, context={
-            "csrf_token": request.state.csrf_token, "active": request.url.path, **context,
+            "csrf_token": request.state.csrf_token, "active": request.url.path,
+            "admin_username": settings.admin_username if login_enabled else None,
+            "login_enabled": login_enabled, **context,
         }, status_code=status_code, headers=headers)
 
     def get_services(request: Request) -> WebServices:
@@ -346,6 +382,56 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     async def health():
         ready = app.state.ready and bool(settings.configured_token().strip())
         return JSONResponse({"status": "ok" if ready else "unavailable"}, status_code=200 if ready else 503)
+
+    def safe_next(value: str) -> str:
+        """Only same-site absolute paths; blocks open redirects and scheme hops."""
+        if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
+            return "/"
+        parsed = urlsplit(value)
+        if parsed.scheme or parsed.netloc or not parsed.path.startswith("/"):
+            return "/"
+        return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request, next: Annotated[str, Query(max_length=512)] = "/"):
+        if not login_enabled:
+            raise WebError(404, "未找到对应页面。")
+        if signer.verify(request.cookies.get(SESSION_COOKIE, "")) is not None:
+            return RedirectResponse(safe_next(next), status_code=303)
+        return render(request, "login.html", next_path=safe_next(next), login_error="")
+
+    @app.post("/login")
+    async def login_submit(request: Request, username: Annotated[str, Form(max_length=256)] = "",
+                           password: Annotated[str, Form(max_length=1024)] = "",
+                           next: Annotated[str, Form(max_length=512)] = "/"):
+        if not login_enabled:
+            raise WebError(404, "未找到对应页面。")
+        await csrf(request)
+        client_key = request.client.host if request.client else "unknown"
+        if limiter.blocked(client_key):
+            return render(request, "login.html", next_path=safe_next(next), status_code=429,
+                          login_error="尝试过于频繁，请稍后再试。")
+        limiter.record(client_key)
+        # One vague message for every failure: never reveal which half was wrong.
+        if not username.strip() or not password or not admin_auth.verify(username.strip(), password):
+            return render(request, "login.html", next_path=safe_next(next), status_code=401,
+                          login_error="管理员账号或密码不正确。")
+        limiter.reset(client_key)
+        response = RedirectResponse(safe_next(next), status_code=303)
+        response.set_cookie(SESSION_COOKIE, signer.issue(username.strip()), httponly=True,
+                            secure=secure_cookie(request), samesite="strict", path="/",
+                            max_age=settings.session_ttl_seconds)
+        # A fresh session must not inherit a pre-login CSRF token.
+        response.delete_cookie(_CSRF_COOKIE, path="/")
+        return response
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        await csrf(request)
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(_CSRF_COOKIE, path="/")
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(request: Request):

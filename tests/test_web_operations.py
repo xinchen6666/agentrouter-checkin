@@ -247,8 +247,11 @@ def test_dashboard_and_notification_gets_show_health_without_outbox_payload_or_d
         session.commit()
     page = web.client.get("/")
     assert page.status_code == 200
-    assert "通知投递健康 · 近 24 小时" in page.text
-    assert "成功 1 · 策略跳过 1 · 全部待发送 / 重试 1 · 失败 1" in page.text
+    assert "通知健康 · 近 24 小时" in page.text
+    # Each delivery count is its own metric card; assert the numbers, not the prose.
+    for label, value in (("成功", "1"), ("策略跳过", "1"), ("待发送 / 重试", "1"), ("失败", "1")):
+        assert f'<span class="health-label">{label}</span>' in page.text
+        assert f'<span class="health-value num">{value}</span>' in page.text
     assert "需要关注的账号" in page.text and f'/accounts/{identifier}/history' in page.text
     assert "不会重放签到" in page.text and PRIVATE not in page.text
     notifications = web.client.get("/notifications")

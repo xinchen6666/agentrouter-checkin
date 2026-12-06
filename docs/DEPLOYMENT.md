@@ -96,6 +96,28 @@ curl -fsS http://127.0.0.1:8000/healthz
      sudo nginx -t && sudo systemctl reload nginx
      ```
 
+### 3.2 可选：启用管理员账号登录页
+
+默认只使用上面的反代令牌通道。若希望管理台自带登录页（无需反代 Basic Auth），在 `.env` 中**同时**配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`：
+
+```bash
+# 在本地生成 Argon2id 哈希；不要把明文密码或哈希提交进版本库
+python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('你的强密码'))"
+```
+
+```dotenv
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
+SESSION_TTL_SECONDS=43200
+```
+
+两者都非空时登录页生效；留空则行为与此前完全一致（未认证返回 `401`）。要点：
+
+- 登录成功签发签名、带有效期、`HttpOnly` + `SameSite=Strict`（HTTPS 下 `Secure`）的会话 Cookie，并轮换 CSRF 令牌。
+- 连续失败按来源限速，限速期间即使密码正确也拒绝；错误提示统一模糊，不区分账号或密码错误。
+- `X-Admin-Token` 通道**继续有效**，可与登录页并存；因此既有的反代部署无需改动。
+- 登录页只放行必要静态资源；未认证的页面请求跳转登录页，HTMX 局部请求返回 `HX-Redirect` 整页跳转，业务接口严格拒绝。
+
 ### 3.1 前端资源与升级验收
 
 - 随应用打包的 [模板](../checkin_app/web/templates/) 与 [静态资源](../checkin_app/web/static/) 没有独立前端构建步骤；修改工作树不会更新已安装的 wheel 或正在运行的旧镜像。升级须重新构建/安装应用并在允许的维护窗口重启，本文步骤不会代替备份与单实例约束。

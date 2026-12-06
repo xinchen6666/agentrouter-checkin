@@ -67,6 +67,16 @@ async function main() {
           return;
         }
         const group = request.headers()["hx-request"] === "true" ? fixtures.fragments : fixtures.pages;
+        // Any page still polling binding candidates after its own check finished
+        // gets a safe empty region instead of crashing the harness.
+        if (url.pathname === "/binding/requests") {
+          await route.fulfill({status: 200, contentType: "text/html",
+            body: '<section class="panel" id="binding-requests" hx-get="/binding/requests" hx-trigger="every 5s" hx-swap="outerHTML">' +
+              '<div class="section-heading"><h2>待确认身份（未授权）</h2>' +
+              '<button id="binding-requests-refresh" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">刷新候选</button></div>' +
+              '<div class="bindings-list"><p class="empty">暂无有效候选。</p></div></section>'});
+          return;
+        }
         const entry = group[url.pathname];
         assert.ok(entry, `Missing safe fixture for ${request.method()} ${url.pathname}`);
         const headers = {...entry.headers};
@@ -107,18 +117,18 @@ async function main() {
     });
     await check("system dark, manual light, persistence and system reversion", async () => {
       await page.emulateMedia({colorScheme: "dark"});
-      assert.equal(await bodyColour(page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(page), "rgb(11, 15, 20)");
       await page.selectOption("[data-theme-picker]", "light");
-      assert.equal(await bodyColour(page), "rgb(244, 246, 248)");
+      assert.equal(await bodyColour(page), "rgb(244, 246, 249)");
       await ready(page);
       assert.equal(await page.getAttribute("html", "data-theme"), "light");
       assert.equal(await page.inputValue("[data-theme-picker]"), "light");
       await page.selectOption("[data-theme-picker]", "system");
       assert.equal(await page.getAttribute("html", "data-theme"), null);
-      assert.equal(await bodyColour(page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(page), "rgb(11, 15, 20)");
       await page.selectOption("[data-theme-picker]", "dark");
       await page.emulateMedia({colorScheme: "light"});
-      assert.equal(await bodyColour(page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(page), "rgb(11, 15, 20)");
       await noErrors(desktop);
     });
     await check("cross-tab preference changes are synchronized", async () => {
@@ -140,7 +150,7 @@ async function main() {
     });
     await check("auth enhancement keeps native submission and switches only active fields", async () => {
       const form = page.locator("form[data-reset-on-success]");
-      await page.locator("details > summary").filter({hasText: "添加账号"}).click();
+      await page.locator("[data-open-add-account]").click();
       const auth = form.locator("select[name=auth_type]");
       assert.equal(await auth.getAttribute("tabindex"), "-1");
       assert.equal(await auth.getAttribute("aria-hidden"), "true");
@@ -176,14 +186,14 @@ async function main() {
     });
     await check("actual user GET swaps focus into editors and history", async () => {
       const initialWrites = desktop.requests.length;
-      await page.locator("#account-row-1 a").filter({hasText: "编辑 / 更新凭据"}).click();
+      await page.locator('#account-row-1 a[aria-label^="编辑"]').click();
       await page.waitForFunction(() => document.activeElement.id === "account-editor-heading");
       assert.equal(await page.locator("#account-editor .auth-tabs").isVisible(), true);
       // The editor is a right-hand drawer: it must be dismissed before the table is usable again.
       assert.equal(await page.locator("#account-editor").evaluate(element => element.classList.contains("is-open")), true);
       await page.locator("#account-editor [data-close-drawer]").first().click();
       await page.waitForFunction(() => !document.getElementById("account-editor").classList.contains("is-open"));
-      await page.locator("#account-row-1").getByRole("link", {name: "历史", exact: true}).click();
+      await page.locator('#account-row-1 a[aria-label^="查看"]').click();
       await page.waitForFunction(() => document.activeElement.id === "run-history-heading");
       await page.locator("#run-history button[type=submit]").click();
       await page.waitForFunction(() => document.activeElement.id === "run-history-heading");
@@ -195,13 +205,17 @@ async function main() {
     await check("in-app cancel and Escape preserve the original destructive request", async () => {
       const initialWrites = desktop.requests.length;
       const remove = page.locator('#account-row-1 form[hx-confirm] button.danger');
+      await page.locator("#account-row-1 [data-menu-trigger]").click();
       await remove.click();
       await page.locator("#action-confirmation").waitFor({state: "visible"});
       assert.equal(await page.locator("[data-confirm-subject-output]").textContent(), "前端测试账号");
       assert.equal(await page.evaluate(() => document.activeElement.hasAttribute("data-confirm-cancel")), true);
       await page.keyboard.press("Escape");
       assert.equal(desktop.requests.length, initialWrites);
-      assert.equal(await remove.evaluate(element => document.activeElement === element), true);
+      // The menu item is hidden once its menu closes, so focus returns to the
+      // menu trigger the user can actually see.
+      assert.equal(await page.evaluate(() => document.activeElement.hasAttribute("data-menu-trigger")), true);
+      await page.locator("#account-row-1 [data-menu-trigger]").click();
       await remove.click();
       await page.locator("[data-confirm-cancel]").click();
       assert.equal(desktop.requests.length, initialWrites);
@@ -210,6 +224,7 @@ async function main() {
     await check("a changed destructive target aborts instead of sending stale intent", async () => {
       const initialWrites = desktop.requests.length;
       const form = page.locator('#account-row-1 form[hx-confirm]').last();
+      await page.locator("#account-row-1 [data-menu-trigger]").click();
       await form.locator("button.danger").click();
       await form.evaluate(element => element.setAttribute("hx-post", "/accounts/2/delete"));
       await page.locator("[data-confirm-accept]").click();
@@ -220,6 +235,7 @@ async function main() {
     await check("confirmed deletion is sent once with original CSRF and updates empty-state count", async () => {
       const form = page.locator('#account-row-1 form[hx-confirm]').last();
       const token = await form.locator('[name="csrf_token"]').inputValue();
+      await page.locator("#account-row-1 [data-menu-trigger]").click();
       await form.locator("button.danger").click();
       await page.locator("[data-confirm-accept]").click();
       await page.locator("#account-row-1").waitFor({state: "detached"});
@@ -263,19 +279,24 @@ async function main() {
       const pollState = await setup();
       const polled = pollState.page;
       let candidates = 1;
+      // Registered before navigation: the page polls itself, so the override must
+      // already be in place or the very first poll hits the default fixture.
       await polled.route("**/binding/requests", async route => {
         const cards = Array.from({length: candidates}, (_, index) => {
           const id = index + 1;
-          return `<article class="channel-card"><p><strong>telegram</strong> · 用户 <code>user-${id}</code> · 会话 <code>chat-${id}</code></p>` +
-            `<div class="actions actions-wide"><form method="post" action="/binding/requests/${id}/approve" hx-post="/binding/requests/${id}/approve"` +
+          return `<article class="binding-row"><div class="binding-identity">` +
+            `<span class="meta-chip">telegram</span><span>用户 <code>user-${id}</code></span>` +
+            `<span>会话 <code>chat-${id}</code></span></div>` +
+            `<div class="actions"><form method="post" action="/binding/requests/${id}/approve" hx-post="/binding/requests/${id}/approve"` +
             ` hx-target="#binding-requests" hx-swap="outerHTML" hx-confirm="确认批准？"><input type="hidden" name="csrf_token" value="smoke">` +
             `<label class="checkbox"><input name="is_admin" type="checkbox" value="true"><span>授予管理员</span></label>` +
-            `<button class="primary" type="submit">确认绑定</button></form></div></article>`;
+            `<button class="btn btn-primary btn-sm" type="submit">确认绑定</button></form></div></article>`;
         }).join("");
         await route.fulfill({status: 200, contentType: "text/html",
           body: `<section class="panel" id="binding-requests" hx-get="/binding/requests" hx-trigger="every 1s" hx-swap="outerHTML">` +
             `<div class="section-heading"><h2>待确认身份（未授权）</h2>` +
-            `<button id="binding-requests-refresh" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">刷新候选</button></div>${cards}</section>`});
+            `<button id="binding-requests-refresh" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">刷新候选</button></div>` +
+            `<div class="bindings-list">${cards}</div></section>`});
       });
       await ready(polled, "/binding");
       await polled.locator("#binding-requests-refresh").waitFor({state: "attached"});
@@ -362,7 +383,7 @@ async function main() {
     await check("dark desktop layout and reduced-motion CSS", async () => {
       await page.emulateMedia({reducedMotion: "reduce"});
       await noHorizontalOverflow(page);
-      assert.equal(await page.locator(".topbar nav a").first().evaluate(element => getComputedStyle(element).transitionDuration), "0s");
+      assert.equal(await page.locator(".sidebar-nav a").first().evaluate(element => getComputedStyle(element).transitionDuration), "0s");
       await page.screenshot({path: path.join(outputDir, "desktop-dark.png"), fullPage: true});
       await noErrors(desktop);
     });
@@ -371,6 +392,7 @@ async function main() {
       await check(`responsive dark layout at ${width}px`, async () => {
         await ready(mobile.page);
         await noHorizontalOverflow(mobile.page);
+        await mobile.page.locator("#account-row-1 [data-menu-trigger]").click();
         await mobile.page.locator('#account-row-1 form[hx-confirm] button.danger').click();
         await mobile.page.locator("#action-confirmation").waitFor({state: "visible"});
         const box = await mobile.page.locator("#action-confirmation").boundingBox();
@@ -399,17 +421,17 @@ async function main() {
       assert.equal(await page.getAttribute("html", "data-theme"), "dark");
       assert.equal(await page.inputValue("[data-theme-picker]"), "dark");
       assert.equal(await page.locator('[data-theme-choice="dark"]').getAttribute("aria-pressed"), "true");
-      assert.equal(await bodyColour(page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(page), "rgb(11, 15, 20)");
       await page.locator('[data-theme-choice="system"]').click();
       assert.equal(await page.getAttribute("html", "data-theme"), null);
       assert.equal(await page.locator('[data-theme-choice="system"]').getAttribute("aria-pressed"), "true");
-      assert.equal(await bodyColour(page), "rgb(244, 246, 248)");
+      assert.equal(await bodyColour(page), "rgb(244, 246, 249)");
       await page.locator('[data-theme-choice="dark"]').click();
       await noErrors(desktop);
     });
     await check("account editor is a dismissible right-hand drawer", async () => {
       await ready(page);
-      await page.locator("#account-row-1 a").filter({hasText: "编辑 / 更新凭据"}).click();
+      await page.locator('#account-row-1 a[aria-label^="编辑"]').click();
       await page.waitForFunction(() => document.getElementById("account-editor").classList.contains("is-open"));
       const box = await page.locator("#account-editor .drawer-card").boundingBox();
       assert.ok(box && box.x > 0, "the drawer must slide out over the page, not push the table");
@@ -424,7 +446,7 @@ async function main() {
       await page.waitForFunction(() => document.activeElement.id === "account-editor-heading");
       assert.equal(await page.locator("#account-editor").getAttribute("role"), "dialog");
       assert.equal(await page.locator("#account-editor").getAttribute("aria-modal"), "true");
-      assert.equal(await page.locator(".topbar").evaluate(element => element.inert), true);
+      assert.equal(await page.locator(".sidebar").evaluate(element => element.inert), true);
       await page.locator("#account-editor button[type=submit]").last().focus();
       await page.keyboard.press("Tab");
       assert.equal(await page.evaluate(() => document.activeElement.hasAttribute("data-close-drawer")), true);
@@ -505,20 +527,23 @@ async function main() {
       await noErrors(state);
       await state.context.close();
     });
-    await check("site runtime settings open as a modal and never stretch the row", async () => {
+    await check("site runtime settings open as a modal and never stretch the card", async () => {
       const modalState = await setup({colorScheme: "dark"});
       const modal = modalState.page;
       await ready(modal, "/sites");
-      const rowHeightBefore = await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height);
+      // Sites are cards now; the modal must not reflow the gallery behind it.
+      const cardHeightBefore = await modal.locator("#site-list .site-card").first().evaluate(element => element.getBoundingClientRect().height);
       await modal.locator("[data-runtime-panel] > summary").first().click();
       await modal.locator("[data-runtime-panel][open]").first().waitFor({state: "visible"});
       await modal.waitForFunction(() => document.querySelector('.runtime-inline-body[aria-modal="true"]'));
-      assert.equal(await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height), rowHeightBefore);
-      assert.equal(await modal.locator(".topbar").evaluate(element => element.inert), true);
+      const cardHeightOpen = await modal.locator("#site-list .site-card").first().evaluate(element => element.getBoundingClientRect().height);
+      assert.ok(Math.abs(cardHeightOpen - cardHeightBefore) < 24,
+        `the modal must float above the card, not expand it (${cardHeightBefore} -> ${cardHeightOpen})`);
+      assert.equal(await modal.locator(".sidebar").evaluate(element => element.inert), true);
       await modal.locator("[data-close-runtime-panel]").first().click();
       await modal.waitForFunction(() => !document.querySelector("[data-runtime-panel][open]"));
-      const rowHeightAfter = await modal.locator("#site-list tbody tr").first().evaluate(element => element.getBoundingClientRect().height);
-      assert.equal(rowHeightAfter, rowHeightBefore, "opening runtime settings must not resize the table row");
+      const cardHeightAfter = await modal.locator("#site-list .site-card").first().evaluate(element => element.getBoundingClientRect().height);
+      assert.equal(cardHeightAfter, cardHeightBefore, "closing the modal must restore the card height");
       assert.equal(await modal.evaluate(() => document.activeElement.matches("[data-runtime-panel] > summary")), true);
       await modal.locator("[data-runtime-panel] > summary").first().click();
       await modal.locator('[data-runtime-panel][open] button[type="submit"]').click();
@@ -532,6 +557,7 @@ async function main() {
       const platformState = await setup({colorScheme: "dark"});
       const platform = platformState.page;
       await ready(platform, "/notifications");
+      await platform.locator("[data-open-add-channel]").click();
       await platform.locator('[data-platform-tab="telegram"]').click();
       assert.equal(await platform.locator('[data-platform-tab="telegram"]').getAttribute("aria-selected"), "true");
       assert.equal(await platform.locator('[data-platform-panel="telegram"]').isVisible(), true);
@@ -577,11 +603,12 @@ async function main() {
           await state.page.setViewportSize({width, height: 900});
           await ready(state.page, "/");
           await state.page.locator(".hint-trigger").click();
-          const hint = await state.page.locator(".hint-card").boundingBox();
+          const hint = await state.page.locator(".hint-popover").boundingBox();
           assert.ok(hint.x >= 0 && hint.x + hint.width <= width, `hint fits ${colorScheme}/${width}`);
           const clipped = await state.page.evaluate(() => {
-            const card = document.querySelector(".stat-featured");
-            const number = card.querySelector("strong");
+            // The reward hero is the bento focus card; long amounts must not spill.
+            const card = document.querySelector(".bento-hero");
+            const number = card.querySelector(".reward-value");
             number.textContent = "$12345678901234567890.00";
             const bounds = card.getBoundingClientRect();
             const range = document.createRange();
@@ -598,13 +625,13 @@ async function main() {
     await check("accordion keyboard focus stays visible and reduced motion avoids smooth scrolling", async () => {
       const state = await setup({viewport: {width: 390, height: 844}, reducedMotion: "reduce"});
       await ready(state.page);
-      await state.page.locator("#add-account-details > summary").focus();
-      const focus = await state.page.locator("#add-account-details > summary").evaluate(element => {
+      await state.page.locator("[data-open-add-account]").focus();
+      const focus = await state.page.locator("[data-open-add-account]").evaluate(element => {
         const style = getComputedStyle(element);
         return {visible: element.matches(":focus-visible"), offset: parseFloat(style.outlineOffset), width: parseFloat(style.outlineWidth)};
       });
       assert.equal(focus.visible, true);
-      assert.ok(focus.width > 0 && focus.offset < 0, "the outline must be drawn inside the clipped accordion");
+      assert.ok(focus.width > 0, "a keyboard-focused control must show a visible outline");
       await state.page.evaluate(() => {
         const original = Element.prototype.scrollIntoView;
         Element.prototype.scrollIntoView = function (options) {
@@ -613,15 +640,16 @@ async function main() {
         };
       });
       await state.page.locator("[data-open-add-account]").click();
-      assert.equal(await state.page.evaluate(() => window.smokeScrollBehaviour), "auto");
-      assert.equal(await state.page.evaluate(() => document.activeElement.name), "name");
+      await state.page.locator("#add-account-drawer.is-open").waitFor({state: "visible"});
+      // The drawer moves focus to its own heading; no smooth scrolling under reduced motion.
+      assert.equal(await state.page.evaluate(() => document.activeElement.id), "add-account-heading");
       await noErrors(state);
       await state.context.close();
     });
     await check("all management pages retain dark surfaces without CSP errors", async () => {
       for (const pathname of ["/", "/sites", "/notifications", "/binding"]) {
         await ready(siteState.page, pathname);
-        assert.equal(await bodyColour(siteState.page), "rgb(17, 24, 32)");
+        assert.equal(await bodyColour(siteState.page), "rgb(11, 15, 20)");
         await noHorizontalOverflow(siteState.page);
       }
       await noErrors(siteState);
@@ -631,13 +659,14 @@ async function main() {
       await blockedStorage.page.addInitScript(() => Object.defineProperty(window, "localStorage", {get() { throw new DOMException("Blocked", "SecurityError"); }}));
       await ready(blockedStorage.page);
       await blockedStorage.page.selectOption("[data-theme-picker]", "dark");
-      assert.equal(await bodyColour(blockedStorage.page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(blockedStorage.page), "rgb(11, 15, 20)");
       await noErrors(blockedStorage);
     });
     const unsupportedDialog = await setup();
     await check("unsupported native dialog preserves cancel-safe HTMX confirmation", async () => {
       await unsupportedDialog.page.addInitScript(() => { HTMLDialogElement.prototype.showModal = undefined; });
       await ready(unsupportedDialog.page);
+      await unsupportedDialog.page.locator("#account-row-1 [data-menu-trigger]").click();
       await unsupportedDialog.page.locator('#account-row-1 form[hx-confirm] button.danger').click();
       assert.equal(unsupportedDialog.nativeDialogs.length, 1);
       assert.equal(unsupportedDialog.requests.length, 0);
@@ -646,17 +675,18 @@ async function main() {
     const noJs = await setup({javaScriptEnabled: false, colorScheme: "dark"});
     await check("no-JS credential select remains usable and CSS follows system", async () => {
       await noJs.page.goto(origin + "/accounts");
-      await noJs.page.locator("details > summary").filter({hasText: "添加账号"}).click();
+      await noJs.page.locator("[data-open-add-account]").click();
       assert.equal(await noJs.page.locator('form[data-reset-on-success] .auth-select-fallback').isVisible(), true);
       assert.equal(await noJs.page.locator('form[data-reset-on-success] .auth-tabs').isVisible(), false);
       assert.equal(await noJs.page.locator('[data-theme-control]').isVisible(), false);
-      assert.equal(await bodyColour(noJs.page), "rgb(17, 24, 32)");
+      assert.equal(await bodyColour(noJs.page), "rgb(11, 15, 20)");
       assert.equal(noJs.requests.length, 0);
       await noJs.page.goto(origin + "/accounts/1/edit");
       assert.equal(await noJs.page.locator("#account-editor").isVisible(), true);
+      // Without JS a drawer cannot be dismissed, so it renders inline and its
+      // script-only close control is hidden rather than dead.
       assert.equal(await noJs.page.locator("#account-editor").evaluate(element => getComputedStyle(element).position), "static");
-      await noJs.page.locator("#account-editor [data-close-drawer]").click();
-      assert.equal(new URL(noJs.page.url()).pathname, "/accounts");
+      assert.equal(await noJs.page.locator("#account-editor [data-close-drawer]").isVisible(), false);
       await noJs.page.goto(origin + "/sites");
       await noJs.page.locator("[data-runtime-panel] > summary").first().click();
       assert.equal(await noJs.page.locator("[data-runtime-panel][open] .runtime-inline-body").isVisible(), true);

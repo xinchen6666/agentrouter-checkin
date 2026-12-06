@@ -11,76 +11,123 @@
   <script src="{{ static_url('theme.js') }}"></script>
   <link rel="stylesheet" href="{{ static_url('app.css') }}">
   <link rel="stylesheet" href="{{ static_url('schedules.css') }}">
+  {% block head_extra %}{% endblock %}
   <script src="{{ static_url('htmx.min.js') }}" defer></script>
   <script src="{{ static_url('app.js') }}" defer></script>
   <script src="{{ static_url('schedules.js') }}" defer></script>
 </head>
-<body>
+<body class="{% block body_class %}console-shell{% endblock %}">
   <a class="skip-link" href="#main">跳到主要内容</a>
-  <header class="topbar">
-    <a class="brand" href="/">
-      <span class="brand-mark" aria-hidden="true">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
-      </span>
-      <span class="brand-text">签到管理</span>
-    </a>
-    <nav aria-label="主导航">
-      <a href="/" {% if active == '/' %}aria-current="page"{% endif %}>
-        <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-        <span>概览</span>
-      </a>
-      <a href="/accounts" {% if active.startswith('/accounts') %}aria-current="page"{% endif %}>
-        <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span>账号</span>
-      </a>
-      <a href="/sites" {% if active.startswith('/sites') %}aria-current="page"{% endif %}>
-        <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/></svg>
-        <span>站点</span>
-      </a>
-      <a href="/notifications" {% if active.startswith('/notifications') %}aria-current="page"{% endif %}>
-        <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
-        <span>通知设置</span>
-      </a>
-      <a href="/binding" {% if active.startswith('/binding') %}aria-current="page"{% endif %}>
-        <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
-        <span>Bot 绑定</span>
-      </a>
-    </nav>
-    <div class="topbar-tools">
-      <span class="private-label">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span>私人控制台 · 密文隔离</span>
-      </span>
-      <div class="theme-control" data-theme-control hidden>
-        <div class="theme-segmented" role="group" aria-label="页面配色">
-          <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" title="跟随系统">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
-            <span class="theme-seg-label">系统</span>
-          </button>
-          <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false" title="浅色模式">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-            <span class="theme-seg-label">浅色</span>
-          </button>
-          <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false" title="深色模式">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-            <span class="theme-seg-label">深色</span>
-          </button>
-        </div>
-        <select class="theme-select-sr" data-theme-picker aria-label="页面配色" tabindex="-1" aria-hidden="true">
-          <option value="system">跟随系统</option>
-          <option value="light">浅色模式</option>
-          <option value="dark">深色模式</option>
-        </select>
+  {% block shell %}
+  <div class="app-frame">
+    <div class="nav-scrim" data-nav-close hidden></div>
+    <aside class="sidebar" id="sidebar" data-sidebar>
+      <div class="sidebar-head">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">签到管理</span>
+            <span class="brand-status">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span>调度器在线</span>
+            </span>
+          </span>
+        </a>
+        <button type="button" class="icon-btn sidebar-close" data-nav-close aria-label="关闭导航">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
+
+      <nav class="sidebar-nav" aria-label="主导航">
+        <a href="/" {% if active == '/' %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>运行概览</span>
+        </a>
+        <a href="/accounts" {% if active.startswith('/accounts') %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>账号管理</span>
+        </a>
+        <a href="/sites" {% if active.startswith('/sites') %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/></svg>
+          <span>站点配置</span>
+        </a>
+        <a href="/notifications" {% if active.startswith('/notifications') %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <span>通知设置</span>
+        </a>
+        <a href="/binding" {% if active.startswith('/binding') %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+          <span>Bot 绑定</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="theme-control" data-theme-control hidden>
+          <span class="sidebar-label">界面外观</span>
+          <div class="theme-segmented" role="group" aria-label="页面配色">
+            <button type="button" class="theme-seg-btn" data-theme-choice="system" aria-pressed="true" title="跟随系统">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+              <span class="theme-seg-label">系统</span>
+            </button>
+            <button type="button" class="theme-seg-btn" data-theme-choice="light" aria-pressed="false" title="浅色模式">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+              <span class="theme-seg-label">浅色</span>
+            </button>
+            <button type="button" class="theme-seg-btn" data-theme-choice="dark" aria-pressed="false" title="深色模式">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+              <span class="theme-seg-label">深色</span>
+            </button>
+          </div>
+          <select class="theme-select-sr" data-theme-picker aria-label="页面配色" tabindex="-1" aria-hidden="true">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色模式</option>
+            <option value="dark">深色模式</option>
+          </select>
+        </div>
+
+        <div class="admin-card">
+          <span class="admin-avatar" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+          </span>
+          <span class="admin-meta">
+            <span class="admin-name">{{ admin_username or '管理员' }}</span>
+            <span class="admin-role">密文隔离 · 私人控制台</span>
+          </span>
+          {% if login_enabled %}
+            <form method="post" action="/logout" class="admin-logout">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="icon-btn" aria-label="退出登录" title="退出登录">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              </button>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-body">
+      <header class="mobile-bar">
+        <button type="button" class="icon-btn" data-nav-open aria-label="打开导航" aria-controls="sidebar" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M3 12h18"/><path d="M3 18h18"/></svg>
+        </button>
+        <span class="mobile-bar-title">{% block mobile_title %}签到管理{% endblock %}</span>
+        <span class="mobile-bar-spacer"></span>
+      </header>
+
+      <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true">
+        <div id="flash" class="flash-toast" role="status" aria-live="polite"></div>
+      </div>
+
+      <main id="main" tabindex="-1">
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="app-foot">凭据加密保存 · 时间按站点时区解释 · 单实例保守核验调度</footer>
     </div>
-  </header>
-  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true">
-    <div id="flash" class="flash-toast" role="status" aria-live="polite"></div>
   </div>
-  <main id="main" tabindex="-1">
-    {% block content %}{% endblock %}
-  </main>
-  <footer>凭据加密保存 · 时间按站点时区解释 · 单实例保守核验调度</footer>
+  {% endblock %}
+
   <dialog id="action-confirmation" class="confirm-dialog"
           aria-labelledby="confirmation-title" aria-describedby="confirmation-message">
     <div class="confirm-dialog-head">

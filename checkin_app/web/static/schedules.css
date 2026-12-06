@@ -12,9 +12,10 @@
 .account-schedule { min-width: 230px; }
 .schedule-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .schedule-time { font-size: 1.02rem; color: var(--text-strong); font-variant-numeric: tabular-nums; }
-.schedule-next { margin-top: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm, 7px); background: var(--panel-muted); }
+/* Readable account plan cells: no extra box around the next-run time. */
+.schedule-next { margin-top: 10px; }
 .schedule-next > span { display: block; font-size: .74rem; color: var(--muted); }
-.schedule-next time { display: block; white-space: nowrap; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.schedule-next time { display: block; white-space: nowrap; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-strong); }
 .schedule-edit { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; color: var(--accent); }
 .schedule-edit:hover { text-decoration: underline; }
 @media (max-width: 680px) {

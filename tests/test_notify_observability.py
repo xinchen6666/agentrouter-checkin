@@ -422,9 +422,13 @@ def test_web_notifications_displays_channel_health_and_unassigned_warning_safely
             client.headers["X-Admin-Token"] = admin_token
             response = client.get("/notifications")
             assert response.status_code == 200
-            assert "近 24 小时投递：成功 1 · 策略跳过 0 · 失败 1；全部在途待重试 1" in response.text
+            # Each delivery count is rendered in the channel card; assert the
+            # numbers themselves rather than the surrounding prose.
+            assert "近 24 小时：" in response.text
+            for label, value in (("成功", "1"), ("跳过", "0"), ("失败", "1"), ("待重试", "1")):
+                assert f"{label} <b class=\"num\">{value}</b>" in response.text
             assert "delivery_failed" in response.text
-            assert "下次重试：" in response.text
+            assert "下次重试" in response.text
             assert "never-in-html" not in response.text
             assert "web-obs-secret-token" not in response.text
     finally:

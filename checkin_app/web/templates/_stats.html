@@ -10,204 +10,225 @@
     暂无记录
   {%- endif -%}
 {%- endmacro %}
-<section id="dashboard-stats" hx-get="/" hx-trigger="every 30s" hx-swap="outerHTML" aria-label="签到统计">
+{% set settled = stats.success %}
+{% set total_today = stats.success + stats.failed + stats.unverified + stats.manual_required %}
+{% set completion = (100 * stats.success / total_today)|round|int if total_today else 0 %}
+<section id="dashboard-stats" class="is-entering" hx-get="/" hx-trigger="every 30s" hx-swap="outerHTML" aria-label="签到统计">
   <div class="stats-meta-bar">
-    <div class="stats-summary-chips">
-      <span class="meta-chip">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-        今日运行 <strong>{{ stats.run_count }}</strong> 次
-      </span>
-      <span class="meta-chip">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
-        账号 <strong>{{ stats.total_accounts }}</strong> 个
-      </span>
-      <span class="meta-chip">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        今日未运行 <strong>{{ stats.not_run }}</strong> 个
-      </span>
-    </div>
-    <div class="stats-meta-actions">
-      <details class="hint-popover">
-        <summary class="hint-trigger" aria-label="查看统计口径说明">
-          <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-          <span>统计口径</span>
-        </summary>
-        <div class="hint-card">
-          今日状态按每个账号的当日最后一次结果统计（含已暂停账号），重跑不叠加；奖励按账号、站点、业务日去重，未知金额不计为零，同日补确认后不再计入未知。
+    <span class="live-indicator">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span>每 30 秒自动同步</span>
+    </span>
+    <span>今日运行 <b class="num">{{ stats.run_count }}</b> 次</span>
+    <span>账号 <b class="num">{{ stats.total_accounts }}</b> 个</span>
+    <span>今日未运行 <b class="num">{{ stats.not_run }}</b> 个</span>
+    <details class="stats-meta-actions">
+      <summary class="hint-trigger" aria-label="统计口径说明" title="统计口径说明">i</summary>
+      <div class="hint-popover">
+        今日状态按每个账号的当日最后一次结果统计（含已暂停账号），重跑不叠加；奖励按账号、站点、业务日去重，未知金额不计为零，同日补确认后不再计入未知。
+      </div>
+    </details>
+  </div>
+
+  <div class="bento">
+    <article class="bento-hero">
+      <div class="reward-pair">
+        <div class="reward-block">
+          <span class="reward-label">今日确认奖励</span>
+          <strong class="reward-value is-strong">{{ reward_amount(stats.reward, stats.reward_known, stats.reward_unknown) }}</strong>
         </div>
-      </details>
-      <span class="live-poll-badge">
-        <span class="pulse-dot" aria-hidden="true"></span>
-        <span>30s 自动同步</span>
-      </span>
+        <div class="reward-block">
+          <span class="reward-label">累计确认奖励</span>
+          <strong class="reward-value">{{ reward_amount(stats.total_reward, stats.total_reward_known, stats.total_reward_unknown) }}</strong>
+        </div>
+      </div>
+      <div class="reward-meter" role="img" aria-label="今日完成占比 {{ completion }}%">
+        <span class="reward-meter-text">今日完成占比</span>
+        <span class="reward-meter-track"><span class="reward-meter-fill" data-completion="{{ completion }}"></span></span>
+        <span class="reward-meter-text num">{{ completion }}%</span>
+      </div>
+      <div class="stats-summary-chips">
+        <span class="meta-chip">今日已结算 <b class="num">{{ settled }}</b> / {{ total_today }}</span>
+        {% if stats.reward_unknown %}
+          <span class="badge warn">{{ stats.reward_unknown }} 个账号日金额未确认</span>
+        {% endif %}
+      </div>
+    </article>
+
+    <div class="bento-matrix">
+      <a class="matrix-cell is-ok" href="/accounts" data-filter-link="ok">
+        <span class="matrix-head">
+          <span class="matrix-label">今日成功 / 已签</span>
+          <span class="matrix-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+          </span>
+        </span>
+        <span class="matrix-value num">{{ stats.success }}</span>
+        <span class="matrix-foot">查看正常账号</span>
+      </a>
+      <a class="matrix-cell{% if stats.failed %} is-danger{% endif %}" href="/accounts" data-filter-link="attention">
+        <span class="matrix-head">
+          <span class="matrix-label">今日失败</span>
+          <span class="matrix-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </span>
+        </span>
+        <span class="matrix-value num">{{ stats.failed }}</span>
+        <span class="matrix-foot">{% if stats.failed %}查看异常账号{% else %}暂无失败{% endif %}</span>
+      </a>
+      <a class="matrix-cell{% if stats.unverified %} is-warn{% endif %}" href="/accounts" data-filter-link="attention">
+        <span class="matrix-head">
+          <span class="matrix-label">待核验</span>
+          <span class="matrix-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </span>
+        </span>
+        <span class="matrix-value num">{{ stats.unverified }}</span>
+        <span class="matrix-foot">{% if stats.unverified %}查看待核验{% else %}全部已核验{% endif %}</span>
+      </a>
+      <a class="matrix-cell{% if stats.manual_required %} is-danger{% endif %}" href="/accounts" data-filter-link="attention">
+        <span class="matrix-head">
+          <span class="matrix-label">需人工处理</span>
+          <span class="matrix-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/></svg>
+          </span>
+        </span>
+        <span class="matrix-value num">{{ stats.manual_required }}</span>
+        <span class="matrix-foot">{% if stats.manual_required %}查看需处理账号{% else %}无需人工介入{% endif %}</span>
+      </a>
     </div>
   </div>
 
-  <div class="stats-grid">
-    <article class="stat stat-status stat-ok">
-      <span class="stat-icon stat-icon-ok" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/></svg>
-      </span>
-      <span class="stat-label">今日成功 / 已签</span>
-      <strong>{{ stats.success }}</strong>
-    </article>
-    <article class="stat stat-status {{ 'stat-danger' if stats.failed else '' }}">
-      <span class="stat-icon {{ 'stat-icon-danger' if stats.failed else '' }}" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
-      </span>
-      <span class="stat-label">今日失败</span>
-      <strong>{{ stats.failed }}</strong>
-    </article>
-    <article class="stat stat-status {{ 'stat-warn' if stats.unverified else '' }}">
-      <span class="stat-icon {{ 'stat-icon-warn' if stats.unverified else '' }}" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
-      </span>
-      <span class="stat-label">待核验</span>
-      <strong>{{ stats.unverified }}</strong>
-    </article>
-    <article class="stat stat-status {{ 'stat-warn' if stats.manual_required else '' }}">
-      <span class="stat-icon {{ 'stat-icon-warn' if stats.manual_required else '' }}" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-      </span>
-      <span class="stat-label">需人工处理</span>
-      <strong>{{ stats.manual_required }}</strong>
-    </article>
-    <article class="stat stat-reward stat-ok">
-      <span class="stat-icon stat-icon-ok" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M14.8 9a2 2 0 0 0-1.8-1h-2a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4h-2a2 2 0 0 1-1.8-1"/><path d="M12 6v2"/><path d="M12 16v2"/></svg>
-      </span>
-      <span class="stat-label">今日确认奖励</span>
-      <strong>{{ reward_amount(stats.reward, stats.reward_known, stats.reward_unknown) }}</strong>
-    </article>
-    <article class="stat stat-reward stat-featured stat-ok">
-      <span class="stat-icon stat-icon-ok" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
-      </span>
-      <span class="stat-label">累计确认奖励</span>
-      <strong>{{ reward_amount(stats.total_reward, stats.total_reward_known, stats.total_reward_unknown) }}</strong>
-    </article>
-  </div>
-  {% if delivery_summary %}
-    <section class="panel health-panel" aria-label="通知健康">
+  <div class="two-col two-col-spaced">
+    <section class="panel" aria-label="各站点概况">
       <div class="section-heading">
         <div class="section-title-group">
-          <span class="section-icon {{ 'is-danger' if delivery_summary.failed else 'is-warn' if delivery_summary.pending else 'is-ok' }}" aria-hidden="true">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span class="section-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/></svg>
           </span>
-          <h2>通知投递健康 · 近 {{ delivery_summary.window_hours|default(24) }} 小时</h2>
+          <h2>各站点概况</h2>
         </div>
-        <a class="button" href="/notifications">检查通知配置</a>
+        <button class="btn btn-sm" hx-get="/" hx-target="#dashboard-stats" hx-swap="outerHTML">
+          <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>刷新统计</span>
+        </button>
       </div>
-      <div class="delivery-health-grid">
-        <div class="health-metric is-ok">
-          <span class="health-label">成功</span>
-          <strong class="health-value num">{{ delivery_summary.sent }}</strong>
-        </div>
-        <div class="health-metric">
-          <span class="health-label">策略跳过</span>
-          <strong class="health-value num">{{ delivery_summary.suppressed }}</strong>
-        </div>
-        <div class="health-metric {{ 'is-warn' if delivery_summary.pending else '' }}">
-          <span class="health-label">全部待发送 / 重试</span>
-          <strong class="health-value num">{{ delivery_summary.pending }}</strong>
-        </div>
-        <div class="health-metric {{ 'is-danger' if delivery_summary.failed else '' }}">
-          <span class="health-label">失败</span>
-          <strong class="health-value num">{{ delivery_summary.failed }}</strong>
-        </div>
+      <div class="table-scroll">
+        <table>
+          <caption class="sr-only">各站点当日签到状态与已确认奖励</caption>
+          <thead>
+            <tr>
+              <th scope="col">站点</th>
+              <th scope="col">日期 / 时区</th>
+              <th scope="col">成功</th>
+              <th scope="col">失败</th>
+              <th scope="col">待核验 / 人工</th>
+              <th scope="col">今日奖励</th>
+              <th scope="col">累计奖励</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for site in stats.sites.values() %}
+              <tr>
+                <td>
+                  <strong>{{ site.site_name }}</strong>
+                  <small class="id-badge">{{ site.site_key }}</small>
+                </td>
+                <td class="num">
+                  {{ site.date }}
+                  <small>{{ site.timezone }}</small>
+                </td>
+                <td class="table-metric num">{{ site.success }}</td>
+                <td class="table-metric num">{{ site.failed }}</td>
+                <td class="table-metric num">{{ site.unverified }} / {{ site.manual_required }}</td>
+                <td class="num">{{ reward_amount(site.reward, site.reward_known, site.reward_unknown) }}</td>
+                <td class="num">{{ reward_amount(site.total_reward, site.total_reward_known, site.total_reward_unknown) }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="7" class="empty">暂无站点。</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
-      <p class="sr-only">成功 {{ delivery_summary.sent }} · 策略跳过 {{ delivery_summary.suppressed }} · 全部待发送 / 重试 {{ delivery_summary.pending }} · 失败 {{ delivery_summary.failed }}</p>
-      {% if delivery_summary.failed or delivery_summary.pending %}
-        <p class="{{ 'error' if delivery_summary.failed else 'muted' }} health-alert" role="status">{% if delivery_summary.unassigned_failed %}其中 {{ delivery_summary.unassigned_failed }} 条无可用或已删除渠道。{% endif %}通知异常不表示签到失败，也不会重放签到；请在通知设置检查安全错误码和下一次重试时间。</p>
-      {% endif %}
     </section>
-  {% endif %}
-  {% if attention_accounts %}
-    <section class="panel" aria-label="需要关注的账号">
-      <div class="section-heading">
-        <div class="section-title-group">
-          <span class="section-icon is-warn" aria-hidden="true">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-          </span>
-          <div>
-            <h2>需要关注的账号</h2>
-            <small>最多展示 8 个按人工暂停或最近异常筛选的账号；查看历史与编辑不会触发签到。</small>
+
+    <div class="stats-side">
+      <section class="panel health-panel" aria-label="通知健康">
+        <div class="section-heading">
+          <div class="section-title-group">
+            <span class="section-icon" aria-hidden="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            </span>
+            <h2>通知健康 · 近 {{ delivery_summary.window_hours|default(24) if delivery_summary else 24 }} 小时</h2>
           </div>
+          <a class="btn btn-sm" href="/notifications">检查配置</a>
         </div>
-        <a class="button" href="/accounts">全部账号</a>
-      </div>
-      <ul class="attention-list">
-        {% for account in attention_accounts %}
-          <li>
-            <div class="attention-info">
-              <strong>{{ account.name }}</strong>
-              <span class="muted">· {{ account.site_name }}</span>
-              <span class="badge {{ 'warn' if account.manual_hold else status_tone(account.last_status) }}">{{ '需人工处理' if account.manual_hold else status_label(account.last_status) }}</span>
+        {% if delivery_summary %}
+          <div class="delivery-health-grid">
+            <div class="health-metric">
+              <span class="health-label">成功</span>
+              <span class="health-value num">{{ delivery_summary.sent }}</span>
             </div>
-            <div class="attention-links">
-              <a class="button btn-sm" href="/accounts/{{ account.id }}/history">查看历史</a>
-              <a class="button btn-sm" href="/accounts/{{ account.id }}/edit">更新凭据 / 计划</a>
+            <div class="health-metric">
+              <span class="health-label">策略跳过</span>
+              <span class="health-value num">{{ delivery_summary.suppressed }}</span>
             </div>
-          </li>
-        {% endfor %}
-      </ul>
-    </section>
-  {% endif %}
-  <section class="panel">
-    <div class="section-heading">
-      <div class="section-title-group">
-        <span class="section-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-        </span>
-        <h2>站点概况</h2>
-      </div>
-      <button type="button" class="btn-with-spinner" hx-get="/" hx-target="#dashboard-stats" hx-swap="outerHTML" hx-disabled-elt="this">
-        <svg class="icon icon-sm icon-spin-on-req" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-        <span class="btn-label">刷新统计</span>
-      </button>
+            <div class="health-metric">
+              <span class="health-label">待发送 / 重试</span>
+              <span class="health-value num">{{ delivery_summary.pending }}</span>
+            </div>
+            <div class="health-metric">
+              <span class="health-label">失败</span>
+              <span class="health-value num">{{ delivery_summary.failed }}</span>
+            </div>
+          </div>
+          {% if delivery_summary.failed or delivery_summary.pending %}
+            <p class="health-alert" role="status">
+              {% if delivery_summary.unassigned_failed %}其中 {{ delivery_summary.unassigned_failed }} 条无可用或已删除渠道。{% endif %}
+              通知异常不表示签到失败，也不会重放签到；请在通知设置检查安全错误码和下一次重试时间。
+            </p>
+          {% endif %}
+        {% else %}
+          <div class="hint-card">
+            <h3>尚未配置通知渠道</h3>
+            <p>签到结果不会主动推送。配置飞书或 Telegram 渠道后，失败与奖励变化会及时通知你。</p>
+            <a class="btn btn-primary btn-sm" href="/notifications">前往配置通知</a>
+          </div>
+        {% endif %}
+      </section>
+
+      <section class="panel" aria-label="需要关注的账号">
+        <div class="section-heading">
+          <div class="section-title-group">
+            <span class="section-icon" aria-hidden="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/></svg>
+            </span>
+            <h2>需要关注的账号</h2>
+          </div>
+          <a class="btn btn-sm" href="/accounts">全部账号</a>
+        </div>
+        {% if attention_accounts %}
+          <ul class="attention-list">
+            {% for account in attention_accounts %}
+              <li>
+                <div class="attention-info">
+                  <strong>{{ account.name }}</strong>
+                  <span class="meta-chip">{{ account.site_name }}</span>
+                  <span class="badge {{ 'warn' if account.manual_hold else status_tone(account.last_status) }}">{{ '需人工处理' if account.manual_hold else status_label(account.last_status) }}</span>
+                </div>
+                <div class="attention-links">
+                  <a class="btn btn-sm" href="/accounts/{{ account.id }}/history">查看历史</a>
+                  <a class="btn btn-sm" href="/accounts/{{ account.id }}/edit">更新凭据</a>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="empty">暂无需要关注的账号。</p>
+        {% endif %}
+      </section>
     </div>
-    <div class="table-scroll">
-      <table>
-        <caption class="sr-only">各站点当日签到状态与已确认奖励</caption>
-        <thead>
-          <tr>
-            <th scope="col">站点</th>
-            <th scope="col">日期 / 时区</th>
-            <th scope="col">成功</th>
-            <th scope="col">失败</th>
-            <th scope="col">待核验 / 人工</th>
-            <th scope="col">今日奖励</th>
-            <th scope="col">累计奖励</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for site in stats.sites.values() %}
-            <tr>
-              <td>
-                <strong>{{ site.site_name }}</strong>
-                <small>{{ site.site_key }}</small>
-              </td>
-              <td class="num">
-                {{ site.date }}
-                <small>{{ site.timezone }}</small>
-              </td>
-              <td class="num"><span class="table-metric {{ 'is-ok' if site.success else '' }}">{{ site.success }}</span></td>
-              <td class="num"><span class="table-metric {{ 'is-danger' if site.failed else '' }}">{{ site.failed }}</span></td>
-              <td class="num">
-                {{ site.unverified }}
-                /
-                {{ site.manual_required }}
-              </td>
-              <td class="num reward-cell">{{ reward_amount(site.reward, site.reward_known, site.reward_unknown) }}</td>
-              <td class="num reward-cell is-strong">{{ reward_amount(site.total_reward, site.total_reward_known, site.total_reward_unknown) }}</td>
-            </tr>
-          {% else %}
-            <tr>
-              <td colspan="7" class="empty">暂无站点。</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
+  </div>
 </section>

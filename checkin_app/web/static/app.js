@@ -15,6 +15,14 @@ document.addEventListener("htmx:configRequest", function (event) {
 
 document.addEventListener("htmx:beforeSwap", function (event) {
   const detail = event.detail;
+  // An expired session answers partial requests with HX-Redirect: the server
+  // refuses to render the login page into a fragment, so navigate the window.
+  const redirect = detail.xhr && detail.xhr.getResponseHeader("HX-Redirect");
+  if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
+    detail.shouldSwap = false;
+    window.location.assign(redirect);
+    return;
+  }
   if (detail.xhr.getResponseHeader("HX-Retarget") === "#flash") {
     detail.shouldSwap = true;
     detail.target = document.getElementById("flash");
@@ -186,6 +194,69 @@ const drawerCloseTimers = new WeakMap();
 const inertBackground = new Map();
 const FOCUSABLE = 'a[href],button,input,select,textarea,summary,[tabindex]';
 
+/* ---------- Sidebar drawer (compact viewports) ---------- */
+function setSidebarOpen(open) {
+  const sidebar = document.querySelector("[data-sidebar]");
+  const scrim = document.querySelector(".nav-scrim");
+  const trigger = document.querySelector("[data-nav-open]");
+  if (!sidebar) return;
+  sidebar.classList.toggle("is-open", open);
+  if (scrim) scrim.hidden = !open;
+  if (trigger) trigger.setAttribute("aria-expanded", open ? "true" : "false");
+  document.body.classList.toggle("has-open-nav", open);
+  if (open) {
+    const first = sidebar.querySelector("a[href]");
+    if (first) first.focus({preventScroll: true});
+  } else if (trigger && document.activeElement && sidebar.contains(document.activeElement)) {
+    trigger.focus({preventScroll: true});
+  }
+}
+
+/* ---------- Row overflow menus ---------- */
+function closeAllMenus() {
+  for (const host of document.querySelectorAll("[data-menu-host].is-open")) {
+    host.classList.remove("is-open");
+    const trigger = host.querySelector("[data-menu-trigger]");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+}
+
+function openMenu(host) {
+  host.classList.add("is-open");
+  const trigger = host.querySelector("[data-menu-trigger]");
+  if (trigger) trigger.setAttribute("aria-expanded", "true");
+  const first = host.querySelector(".menu-popover [role=menuitem]");
+  if (first) first.focus({preventScroll: true});
+}
+
+/* ---------- Progress meter (CSP forbids inline style attributes) ---------- */
+function applyCompletion() {
+  for (const fill of document.querySelectorAll("[data-completion]")) {
+    const value = Number(fill.dataset.completion);
+    if (Number.isFinite(value)) fill.style.width = Math.max(0, Math.min(100, value)) + "%";
+  }
+}
+
+/* ---------- Console login page ---------- */
+function initialiseLogin(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  const form = scope.querySelector("[data-auth-form]");
+  if (!form || form.dataset.loginReady === "true") return;
+  form.dataset.loginReady = "true";
+  const error = scope.querySelector("[data-auth-error]");
+  if (error) {
+    // The server rendered a failure: replay the shake once, then let the user retry.
+    form.classList.add("is-shaking");
+    setTimeout(function () { form.classList.remove("is-shaking"); }, 420);
+  }
+  form.addEventListener("submit", function () {
+    const submit = form.querySelector("[data-auth-submit]");
+    if (submit) submit.classList.add("is-busy");
+  });
+  const username = form.querySelector("[data-auth-username]");
+  if (username && !error && username.focus) username.focus({preventScroll: true});
+}
+
 function restoreBackground() {
   for (const [element, wasInert] of inertBackground) element.inert = wasInert;
   inertBackground.clear();
@@ -342,7 +413,9 @@ function selectPlatformTab(kind) {
     panel.setAttribute("role", "tabpanel");
     // Each panel keeps its own tab association when it is hidden.
     panel.setAttribute("aria-labelledby", "platform-tab-" + panel.dataset.platformPanel);
-    if ("open" in panel) panel.open = active;
+    // Panels may be <details> (no-JS friendly) or plain containers in a drawer.
+    if ("open" in panel && panel.tagName === "DETAILS") panel.open = active;
+    else panel.hidden = !active;
   }
 }
 
@@ -633,27 +706,44 @@ document.addEventListener("click", function (event) {
 
   const openAddAccount = target.closest("[data-open-add-account]");
   if (openAddAccount) {
-    const details = document.getElementById("add-account-details");
-    if (details) {
-      details.open = true;
-      if (details.scrollIntoView) details.scrollIntoView({behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start"});
-      const input = details.querySelector('input[name="name"]');
-      if (input && input.focus) input.focus({preventScroll: true});
-    }
+    openDrawerHost(document.getElementById("add-account-drawer"));
     return;
   }
 
   const openAddSite = target.closest("[data-open-add-site]");
   if (openAddSite) {
-    const details = document.getElementById("add-site-details");
-    if (details) {
-      details.open = true;
-      if (details.scrollIntoView) details.scrollIntoView({behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start"});
-      const input = details.querySelector('input[name="key"]');
-      if (input && input.focus) input.focus({preventScroll: true});
-    }
+    openDrawerHost(document.getElementById("add-site-drawer"));
     return;
   }
+
+  const openAddChannel = target.closest("[data-open-add-channel]");
+  if (openAddChannel) {
+    openDrawerHost(document.getElementById("add-channel-drawer"));
+    return;
+  }
+
+  // Sidebar drawer on compact viewports.
+  const navOpen = target.closest("[data-nav-open]");
+  if (navOpen) {
+    setSidebarOpen(true);
+    return;
+  }
+  const navClose = target.closest("[data-nav-close]");
+  if (navClose) {
+    setSidebarOpen(false);
+    return;
+  }
+
+  // Row overflow menu: one open at a time, closed by outside click or Escape.
+  const menuTrigger = target.closest("[data-menu-trigger]");
+  if (menuTrigger) {
+    const host = menuTrigger.closest("[data-menu-host]");
+    const wasOpen = host && host.classList.contains("is-open");
+    closeAllMenus();
+    if (host && !wasOpen) openMenu(host);
+    return;
+  }
+  if (!target.closest("[data-menu-host]")) closeAllMenus();
 
   const closeRuntime = target.closest("[data-close-runtime-panel]");
   if (closeRuntime) {
@@ -681,7 +771,8 @@ document.addEventListener("click", function (event) {
 
   const visBtn = target.closest("[data-toggle-visibility]");
   if (visBtn) {
-    const input = visBtn.closest(".input-with-toggle")?.querySelector("input");
+    // The reveal control may sit in a credential row or in the login field group.
+    const input = (visBtn.closest(".input-with-toggle") || visBtn.closest(".field-control"))?.querySelector("input");
     if (!input) return;
     const reveal = input.type === ("pass" + "word");
     input.type = reveal ? "text" : ("pass" + "word");
@@ -733,6 +824,24 @@ document.addEventListener("keydown", function (event) {
     tabs[next].focus();
     return;
   }
+  if (event.key === "Escape") {
+    // A modal dialog owns Escape while it is open; do not steal it for a menu.
+    if (document.getElementById("action-confirmation")?.open) return;
+    const openMenuHost = document.querySelector("[data-menu-host].is-open");
+    if (openMenuHost) {
+      event.preventDefault();
+      const trigger = openMenuHost.querySelector("[data-menu-trigger]");
+      closeAllMenus();
+      if (trigger) trigger.focus({preventScroll: true});
+      return;
+    }
+    const sidebar = document.querySelector("[data-sidebar].is-open");
+    if (sidebar) {
+      event.preventDefault();
+      setSidebarOpen(false);
+      return;
+    }
+  }
   if (!activeOverlay || document.getElementById("action-confirmation")?.open) return;
   if (event.key === "Escape") {
     event.preventDefault();
@@ -777,8 +886,10 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   for (const form of document.querySelectorAll("form")) initialiseAuth(form);
   initialisePlatformTabs(document);
+  initialiseLogin(document);
   for (const host of document.querySelectorAll("[data-drawer-host].is-open")) openDrawerHost(host);
   applyAccountFilter();
+  applyCompletion();
 });
 
 document.addEventListener("htmx:load", function (event) {
@@ -790,6 +901,7 @@ document.addEventListener("htmx:load", function (event) {
   }
   initialisePlatformTabs(el);
   applyAccountFilter();
+  applyCompletion();
 });
 
 // Only user-requested fragments receive focus. Polling must never steal it.
@@ -843,9 +955,13 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     if (!operation) return;
     pending = null;
     operation.dialog.close();
-    if (operation.returnTo && operation.returnTo.isConnected) {
-      operation.returnTo.focus({preventScroll: true});
-    }
+    // Decide the focus target while the menu is still open: once it closes its
+    // items are hidden, so a menu item must hand focus back to its trigger.
+    const menuTrigger = operation.menuTrigger;
+    closeAllMenus();
+    const returnTo = operation.returnTo;
+    const target = returnTo && returnTo.isConnected && !menuTrigger ? returnTo : (menuTrigger || returnTo);
+    if (target && target.isConnected) target.focus({preventScroll: true});
     if (!accepted) return;
     const currentPath = operation.owner && operation.owner.getAttribute("hx-" + operation.verb);
     if (!operation.source.isConnected || currentPath !== operation.path) {
@@ -865,6 +981,7 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     if (pending) return;
     const source = detail.elt;
     const owner = source.closest("[hx-post],[hx-delete],[hx-put],[hx-patch]");
+    const menuHost = source.closest("[data-menu-host]");
     const context = source.closest("[data-confirm-subject],tr,.channel-card");
     const subject = context && (context.dataset.confirmSubject || context.querySelector("strong")?.textContent);
     const subjectOutput = dialog.querySelector("[data-confirm-subject-output]");
@@ -881,6 +998,7 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
       verb: detail.verb,
       path: detail.path,
       returnTo: document.activeElement,
+      menuTrigger: menuHost ? menuHost.querySelector("[data-menu-trigger]") : null,
       issueRequest: detail.issueRequest
     };
     try {

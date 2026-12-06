@@ -4,21 +4,17 @@
   <td>
     <div class="account-title">
       <strong>{{ account.name }}</strong>
-      <span class="badge id-badge">#{{ account.id }}</span>
+      <span class="id-badge">#{{ account.id }}</span>
     </div>
     <div class="account-meta">
-      <span class="meta-site">{{ account.site_name }}</span>
-      <span class="meta-sep" aria-hidden="true">·</span>
-      <span>{{ {'password': '邮箱密码', 'session': 'Session', 'access_token': '令牌'}.get(account.auth_type, account.auth_type) }} ({{ account.auth_type }})</span>
+      <span class="meta-chip">{{ account.site_name }}</span>
+      <span class="meta-chip">{{ {'password': '邮箱密码', 'session': 'Session', 'access_token': '令牌'}.get(account.auth_type, account.auth_type) }}</span>
       {% if account.proxy_override %}
-        <span class="meta-sep" aria-hidden="true">·</span>
-        <span class="badge-inline">独立代理</span>
+        <span class="meta-chip">独立代理</span>
       {% endif %}
     </div>
     {% if account.note %}
-      <div class="account-note">
-        {{ account.note }}
-      </div>
+      <div class="account-note">{{ account.note }}</div>
     {% endif %}
   </td>
   <td>
@@ -38,31 +34,27 @@
   </td>
   {% set schedule = schedule_view(account) %}
   <td class="account-schedule">
-    <div class="schedule-head">
-      <strong class="schedule-time">{{ schedule.label }}</strong>
-      <a class="schedule-edit icon-link" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML" data-opens-drawer="#account-editor">
-        <span>修改时间</span>
-      </a>
-    </div>
+    <strong class="schedule-time">{{ schedule.label }}</strong>
     <small>{{ schedule.delay_label }} · {{ account.timezone }}</small>
     <div class="schedule-next">
       <span>下次预计</span>
       <time title="{{ account.next_run_at|display_time(account.timezone) }}">{{ account.next_run_at|display_schedule_time(account.timezone) }}</time>
     </div>
+    <a class="schedule-edit icon-link" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML" data-opens-drawer="#account-editor">
+      <span>修改时间</span>
+    </a>
   </td>
   <td class="run-summary">
     {% if account.latest_run %}
-      <div class="run-message">
-        {{ account.latest_run.message }}
-      </div>
+      <div class="run-message">{{ account.latest_run.message }}</div>
       {% if account.latest_run.balance_after %}
         {% set net_delta = account.latest_run.balance_after.quota - account.latest_run.balance_before.quota if account.latest_run.balance_before else none %}
         <div class="balance-card">
           <span class="balance-main num">可用余额：${{ '%.2f'|format(account.latest_run.balance_after.quota) }}</span>
           {% if account.latest_run.balance_before %}
-            <span class="balance-deltas num">
+            <span class="balance-deltas">
               <span class="delta-pill {{ 'is-pos' if account.latest_run.balance_delta > 0 else 'is-neg' if account.latest_run.balance_delta < 0 else '' }}">总池变动 {{ '%+.2f'|format(account.latest_run.balance_delta) }}</span>
-              <span class="delta-sub">可用净变动 {{ '%+.2f'|format(net_delta) }}</span>
+              <span class="delta-pill {{ 'is-pos' if net_delta > 0 else 'is-neg' if net_delta < 0 else '' }}">可用净变动 {{ '%+.2f'|format(net_delta) }}</span>
             </span>
           {% endif %}
         </div>
@@ -76,56 +68,60 @@
     {% endif %}
   </td>
   <td class="actions-cell">
-    <div class="actions-stack">
-      <div class="actions-primary-row">
-        <form method="post" action="/accounts/{{ account.id }}/trigger" hx-post="/accounts/{{ account.id }}/trigger"
-              hx-target="#batch-progress" hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit>
-          {{ form_tokens(csrf_token, request_id()) }}
-          <button class="primary btn-sm btn-with-spinner" type="submit">
-            <svg class="icon icon-xs icon-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-            <span class="btn-spinner" aria-hidden="true"></span>
-            <span>签到</span>
-          </button>
-          <span class="htmx-indicator sr-only">受理中…</span>
-        </form>
-        {% set action = 'pause' if account.enabled else 'resume' %}
-        <form method="post" action="/accounts/{{ account.id }}/{{ action }}"
-              hx-post="/accounts/{{ account.id }}/{{ action }}" hx-target="#account-row-{{ account.id }}"
-              hx-swap="outerHTML" hx-disabled-elt="find button">
-          {{ form_tokens(csrf_token) }}
-          <button class="btn-sm btn-with-spinner" type="submit">
-            <span class="btn-spinner" aria-hidden="true"></span>
-            <span>{{ '暂停' if account.enabled else '恢复' }}</span>
-          </button>
-        </form>
-        {% if account.manual_hold %}
-          <form method="post" action="/accounts/{{ account.id }}/clear-hold"
-                hx-post="/accounts/{{ account.id }}/clear-hold" hx-confirm="已核查凭据和运行结果，确认解除人工暂停？"
-                data-confirm-label="确认解除" data-confirm-subject="{{ account.name }}"
+    <div class="row-actions">
+      <form method="post" action="/accounts/{{ account.id }}/trigger" hx-post="/accounts/{{ account.id }}/trigger"
+            hx-target="#batch-progress" hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit>
+        {{ form_tokens(csrf_token, request_id()) }}
+        <button class="btn btn-primary btn-sm btn-with-spinner" type="submit">
+          <span class="btn-spinner" aria-hidden="true"></span>
+          <span class="btn-label">签到</span>
+        </button>
+        <span class="htmx-indicator sr-only">受理中…</span>
+      </form>
+      <a class="icon-btn" href="/accounts/{{ account.id }}/history" hx-get="/accounts/{{ account.id }}/history" hx-target="#account-history" hx-swap="innerHTML" data-opens-drawer="#account-history" aria-label="查看 {{ account.name }} 的历史" title="历史">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+      </a>
+      <a class="icon-btn" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML" data-opens-drawer="#account-editor" aria-label="编辑 {{ account.name }}" title="编辑">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+      </a>
+      <div class="menu-host" data-menu-host>
+        <button type="button" class="icon-btn menu-trigger" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/><circle cx="5" cy="12" r="1.2"/></svg>
+        </button>
+        <div class="menu-popover" role="menu" aria-label="更多操作">
+          {% set action = 'pause' if account.enabled else 'resume' %}
+          <form method="post" action="/accounts/{{ account.id }}/{{ action }}"
+                hx-post="/accounts/{{ account.id }}/{{ action }}" hx-target="#account-row-{{ account.id }}"
+                hx-swap="outerHTML" hx-disabled-elt="find button">
+            {{ form_tokens(csrf_token) }}
+            <button class="menu-item" type="submit" role="menuitem">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{% if account.enabled %}<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>{% else %}<polygon points="6 4 20 12 6 20 6 4"/>{% endif %}</svg>
+              <span>{{ '暂停定时签到' if account.enabled else '恢复定时签到' }}</span>
+            </button>
+          </form>
+          {% if account.manual_hold %}
+            <form method="post" action="/accounts/{{ account.id }}/clear-hold"
+                  hx-post="/accounts/{{ account.id }}/clear-hold" hx-confirm="已核查凭据和运行结果，确认解除人工暂停？"
+                  data-confirm-label="确认解除" data-confirm-subject="{{ account.name }}"
+                  hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML">
+              {{ form_tokens(csrf_token) }}
+              <button class="menu-item" type="submit" role="menuitem">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                <span>解除人工暂停</span>
+              </button>
+            </form>
+          {% endif %}
+          <div class="menu-separator" role="separator"></div>
+          <form method="post" action="/accounts/{{ account.id }}/delete" hx-post="/accounts/{{ account.id }}/delete"
+                hx-confirm="确认删除账号及其历史记录？此操作无法撤销。" data-confirm-label="确认删除" data-confirm-subject="{{ account.name }}"
                 hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML">
             {{ form_tokens(csrf_token) }}
-            <button class="btn-sm btn-warn" type="submit">解除人工暂停</button>
+            <button class="menu-item is-danger danger" type="submit" role="menuitem">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+              <span>删除账号</span>
+            </button>
           </form>
-        {% endif %}
-      </div>
-      <div class="actions-secondary-row">
-        <a class="button btn-sm btn-ghost" href="/accounts/{{ account.id }}/edit" hx-get="/accounts/{{ account.id }}/edit" hx-target="#account-editor" hx-swap="innerHTML" data-opens-drawer="#account-editor">
-          <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-          <span>编辑 / 更新凭据</span>
-        </a>
-        <a class="button btn-sm btn-ghost" href="/accounts/{{ account.id }}/history" hx-get="/accounts/{{ account.id }}/history" hx-target="#account-history" hx-swap="innerHTML" data-opens-drawer="#account-history">
-          <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
-          <span>历史</span>
-        </a>
-        <form method="post" action="/accounts/{{ account.id }}/delete" hx-post="/accounts/{{ account.id }}/delete"
-              hx-confirm="确认删除账号及其历史记录？此操作无法撤销。" data-confirm-label="确认删除" data-confirm-subject="{{ account.name }}"
-              hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML">
-          {{ form_tokens(csrf_token) }}
-          <button class="danger btn-sm btn-ghost-danger" type="submit">
-            <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-            <span>删除</span>
-          </button>
-        </form>
+        </div>
       </div>
     </div>
   </td>

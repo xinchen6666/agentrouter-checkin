@@ -489,7 +489,7 @@ def test_custom_site_configuration_calls_site_service(web):
 def test_binding_list_grant_revoke_disable_enable_delete_and_oob_refresh(web):
     code = web.gate.generate_binding_code("feishu", "managed")
     pending = web.client.get("/binding")
-    assert "已绑定身份列表" in pending.text and code not in pending.text
+    assert "已绑定身份" in pending.text and code not in pending.text
     response = post(web, "/binding/consume", {"platform": "feishu", "user_id": "managed", "chat_id": "chat", "code": code, "is_admin": "true"})
     assert response.status_code == 200 and "已授予管理员" in response.text
     assert 'id="bindings-list"' in response.text and 'hx-swap-oob="outerHTML"' in response.text

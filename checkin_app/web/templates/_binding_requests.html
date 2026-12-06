@@ -2,43 +2,54 @@
 <section class="panel" id="binding-requests" hx-get="/binding/requests" hx-trigger="every 5s" hx-swap="outerHTML">
   <div class="section-heading">
     <div class="section-title-group">
-      <span class="live-indicator" aria-hidden="true"><span class="pulse-dot"></span></span>
+      <span class="section-icon" aria-hidden="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M16 11 18 13 22 9"/></svg>
+      </span>
       <h2>待确认身份（未授权）</h2>
+      <span class="live-poll-badge">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span>每 5 秒自动刷新</span>
+      </span>
     </div>
-    <button id="binding-requests-refresh" type="button" class="btn-with-spinner" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">
+    <button id="binding-requests-refresh" type="button" class="btn btn-sm btn-with-spinner" hx-get="/binding/requests" hx-target="#binding-requests" hx-swap="outerHTML">
       <svg class="icon icon-xs icon-spin-on-req" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-      <span>刷新候选</span>
+      <span class="btn-label">刷新候选</span>
     </button>
   </div>
   {% if notice %}
     <p class="notice" role="status" data-toast-sync>{{ notice }}</p>
   {% endif %}
-  <p class="muted">有效邀请只采集发送者 ID 与目标会话；任何候选在您明确批准前都不能查询或控制账号。确认身份与会话无误后授权，默认只读。</p>
-  {% for candidate in binding_requests %}
-    <article class="channel-card">
-      <p><strong>{{ candidate.platform }}</strong> · 用户 <code>{{ candidate.user_id }}</code> · 会话 <code>{{ candidate.chat_id }}</code></p>
-      <div class="actions actions-wide">
-        <form method="post" action="/binding/requests/{{ candidate.id }}/approve"
-              hx-post="/binding/requests/{{ candidate.id }}/approve" hx-target="#binding-requests" hx-swap="outerHTML"
-              hx-disabled-elt="find button" hx-confirm="确认这是本人及预期会话？批准将授予所选权限。"
-              class="actions actions-wide actions-center">
-          {{ form_tokens(csrf_token) }}
-          <label class="checkbox">
-            <input name="is_admin" type="checkbox" value="true">
-            <span>授予管理员（可签到、暂停、恢复）</span>
-          </label>
-          <button class="primary" type="submit">确认绑定</button>
-        </form>
-        <form method="post" action="/binding/requests/{{ candidate.id }}/reject"
-              hx-post="/binding/requests/{{ candidate.id }}/reject" hx-target="#binding-requests" hx-swap="outerHTML">
-          {{ form_tokens(csrf_token) }}
-          <button type="submit">拒绝</button>
-        </form>
-      </div>
-    </article>
-  {% else %}
-    <p class="empty">暂无有效候选。先生成身份发现码，再在 Bot 目标会话发送绑定指令。</p>
-  {% endfor %}
+  <div class="bindings-list">
+    {% for candidate in binding_requests %}
+      <article class="binding-row">
+        <div class="binding-identity">
+          <span class="meta-chip">{{ candidate.platform }}</span>
+          <span>用户 <code>{{ candidate.user_id }}</code></span>
+          <span>会话 <code>{{ candidate.chat_id }}</code></span>
+        </div>
+        <div class="actions">
+          <form method="post" action="/binding/requests/{{ candidate.id }}/approve"
+                hx-post="/binding/requests/{{ candidate.id }}/approve" hx-target="#binding-requests" hx-swap="outerHTML"
+                hx-disabled-elt="find button" hx-confirm="确认这是本人及预期会话？批准将授予所选权限。"
+                class="actions actions-center">
+            {{ form_tokens(csrf_token) }}
+            <label class="checkbox">
+              <input name="is_admin" type="checkbox" value="true">
+              <span>授予管理员</span>
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">确认绑定</button>
+          </form>
+          <form method="post" action="/binding/requests/{{ candidate.id }}/reject"
+                hx-post="/binding/requests/{{ candidate.id }}/reject" hx-target="#binding-requests" hx-swap="outerHTML">
+            {{ form_tokens(csrf_token) }}
+            <button class="btn btn-sm" type="submit">拒绝</button>
+          </form>
+        </div>
+      </article>
+    {% else %}
+      <p class="empty">暂无有效候选。先生成身份发现码，再在 Bot 目标会话发送绑定指令。</p>
+    {% endfor %}
+  </div>
 </section>
 {% if refresh_bindings %}
   {% with bindings_oob=True %}

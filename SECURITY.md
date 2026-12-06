@@ -17,6 +17,8 @@
 ### 已内置的纵深防御控制
 - **认证加密隔离（`SecretBox`）**：账号密码、Session Cookie、Bot 密钥、账号级代理（`proxy_override`）与站点级代理（`proxy_url`）均使用独立 `0600` 权限密钥文件（Fernet AES-128-CBC + HMAC-SHA256）加密存储；数据库公开列、Web 模板与日志全部强制脱敏，绝不回显明文或用户认证段。
 - **双层管理台鉴权**：生产环境要求前置 HTTPS 反向代理校验身份后覆盖注入 `X-Admin-Token`（服务端使用 `hmac.compare_digest` 常量时间比对）；所有状态变更路由强制校验签名 `SameSite=Strict` + `HttpOnly` CSRF Cookie、`Origin` 与 `Sec-Fetch-Site`，并附带严格 `Content-Security-Policy`（禁止内联脚本与外部资源加载）。
+- **可选管理员账号登录**：配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后，管理台额外提供专属登录页。密码仅以 **Argon2id** 哈希保存（复用 `PasswordHasher`），明文永不落库或回显；登录成功签发 **HMAC 签名、带有效期、`HttpOnly` + `SameSite=Strict`**（HTTPS 下强制 `Secure`）的会话 Cookie，并**轮换 CSRF 令牌**，旧令牌随会话失效。登录失败统一返回模糊提示（不区分账号或密码错误），未知账号同样执行 Argon2 校验以避免时序区分；连续失败按来源限速，限速期间即使密码正确也拒绝。未登录的页面请求跳转登录页（回跳地址严格限制为站内路径，防止开放重定向）；HTMX 局部请求返回 `HX-Redirect` 通知整页跳转，**绝不把登录页嵌入局部容器**；业务接口严格拒绝未认证请求，仅登录页所需静态资源放行。
+- **鉴权通道向后兼容**：`X-Admin-Token` 请求头通道完整保留，既有的反代部署与自动化回归无需改动即可继续工作；未配置登录凭据时行为与此前完全一致（未认证返回 `401`）。
 - **严格受信 Origin 与防重定向泄密**：`AsyncSiteClient` 强制验证 TLS 证书，仅允许向站点配置的 `trusted_origins` 发送请求，按 RFC 作用域精确匹配 Cookie，并拒绝跨域重定向以防止 `session` 或 `Authorization` 外泄。
 - **WAF 求解子进程沙箱**：当纯 Python 求解器无法覆盖新型挑战时，Node.js 兜底求解运行在空环境变量、独立 `vm` 上下文、禁用文件写入（`RLIMIT_FSIZE=0`）、内存/CPU 限额及 **Linux `seccomp` 内核级禁网** 子进程中；缺少 `seccomp` 支持的运行环境将直接拒绝启动 Node 求解。
 - **Bot 零凭据面与白名单静默**：未知或已停用身份发送普通消息完全静默。有效的 Web 身份发现码只能静默采集平台用户与会话 ID，不授予查询/执行权限；必须回 Web 明确批准（默认只读，管理员另行选择），新邀请只存哈希并一次性消费。所有凭据录入与替换仅限 Web 管理台，Bot 永不接收密码或 Cookie。

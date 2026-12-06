@@ -2,92 +2,106 @@
 {% from '_notification_fields.html' import fields with context %}
 {% set _summary = delivery_summary|default(none) %}
 {% set _error_labels = {'delivery_failed': '投递失败', 'no_enabled_channel': '无可用通知渠道', 'channel_deleted': '渠道已删除'} %}
-<section id="notification-channels" class="panel" aria-live="polite">
-  <div class="section-heading">
-    <div class="section-title-group">
-      <span class="section-icon" aria-hidden="true">
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg>
-      </span>
-      <div>
-        <h2>已配置通知渠道</h2>
-        <small>设置更新用于后续发送；已发出的通知不会重发。</small>
-      </div>
-    </div>
-  </div>
-  <p class="muted">启动配置渠道在 Web 保存后由 Web 管理，重命名不会重复创建。删除渠道会持久停用对应启动配置种子，重启也不会自动重建；如需恢复，请在下方重新添加并测试。</p>
+{% set _kind_labels = {'feishu_hook': '飞书群机器人', 'feishu_app': '飞书自建应用', 'telegram': 'Telegram'} %}
+<section id="notification-channels" class="is-entering" aria-live="polite">
   {% if notice %}
     <p class="notice" role="status" data-toast-sync>{{ notice }}</p>
   {% endif %}
   {% if _summary and _summary.get('unassigned_failed', 0) > 0 %}
     <p class="error" role="alert">近 24 小时有 {{ _summary.unassigned_failed }} 条通知因无可用或已删除渠道投递失败（错误码：<code>no_enabled_channel</code> / <code>channel_deleted</code>）。请确认已启用至少一个通知渠道；通知失败不会重新触发签到。</p>
   {% endif %}
-  {% for channel in channels %}
-    {% set delivery = channel.delivery if channel.delivery is defined and channel.delivery else {'sent': 0, 'suppressed': 0, 'pending': 0, 'failed': 0, 'last_error': none, 'last_failed_at': none, 'next_retry_at': none} %}
-    {% set safe_error = delivery.last_error if delivery.last_error in _error_labels else ('delivery_failed' if delivery.last_error else none) %}
-    <article class="channel-card" id="notification-channel-{{ channel.id }}">
-      <div class="section-heading">
-        <div>
-          <div class="account-title">
-            <strong>{{ channel.name }}</strong>
-            <span class="badge id-badge">#{{ channel.id }}</span>
+  <div class="channel-gallery">
+    {% for channel in channels %}
+      {% set delivery = channel.delivery if channel.delivery is defined and channel.delivery else {'sent': 0, 'suppressed': 0, 'pending': 0, 'failed': 0, 'last_error': none, 'last_failed_at': none, 'next_retry_at': none} %}
+      {% set safe_error = delivery.last_error if delivery.last_error in _error_labels else ('delivery_failed' if delivery.last_error else none) %}
+      <article class="channel-card" id="notification-channel-{{ channel.id }}">
+        <div class="channel-card-head">
+          <div class="channel-identity">
+            <span class="channel-kind-icon {{ 'is-feishu' if channel.kind.startswith('feishu') else 'is-telegram' }}" aria-hidden="true">
+              {% if channel.kind == 'telegram' %}
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              {% else %}
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              {% endif %}
+            </span>
+            <div>
+              <div class="channel-name">{{ channel.name }}</div>
+              <small>{{ _kind_labels.get(channel.kind, channel.kind) }} · {{ 'Web 管理（重启保留）' if channel.managed_by == 'web' else '启动配置（保存后由 Web 管理）' }}</small>
+            </div>
           </div>
-          <small>{{ {'feishu_hook': '飞书群机器人', 'feishu_app': '飞书应用', 'telegram': 'Telegram'}.get(channel.kind, channel.kind) }} · {{ 'Web 管理（重启保留）' if channel.managed_by == 'web' else '启动配置（保存后由 Web 管理）' }}</small>
+          <span class="badge {{ 'ok' if channel.enabled else '' }}"><span class="badge-dot" aria-hidden="true"></span>{{ '启用' if channel.enabled else '停用' }}</span>
         </div>
-        <span class="badge {{ 'ok' if channel.enabled else '' }}"><span class="badge-dot" aria-hidden="true"></span>{{ '启用' if channel.enabled else '停用' }}</span>
-      </div>
-      <div class="channel-meta-strip">
-        <span>策略：<strong>{{ {'always': '每次推送（含成功）', 'fail_only': '仅异常 / 待核验', 'on_change': '状态变化或需要关注'}.get(channel.strategy, '未知策略（停止推送）') }}</strong></span>
-        {% if channel.config.get('chat_id') %}<span>目标：<code>{{ channel.config.chat_id }}</code></span>{% elif channel.config.get('open_id') %}<span>目标：<code>{{ channel.config.open_id }}</code></span>{% endif %}
-      </div>
-      <p class="muted channel-delivery-line">近 24 小时投递：成功 {{ delivery.sent }} · 策略跳过 {{ delivery.suppressed }} · 失败 {{ delivery.failed }}；全部在途待重试 {{ delivery.pending }}{% if safe_error %} · 最近异常：{{ _error_labels[safe_error] }}（<code>{{ safe_error }}</code>）{% endif %}{% if delivery.last_failed_at %} · 最近失败：{{ delivery.last_failed_at|display_time('Asia/Shanghai') }}{% endif %}{% if delivery.next_retry_at %} · 下次重试：{{ delivery.next_retry_at|display_time('Asia/Shanghai') }}{% endif %}</p>
-      {% if not channel.credentials_readable %}
-        <p class="error" role="alert">配置密文无法读取，请检查原主密钥和备份；不要重新生成或替换主密钥。</p>
-      {% endif %}
-      <details class="accordion-inline">
-        <summary class="accordion-inline-summary">
-          <span>修改配置 / 策略</span>
-          <svg class="icon icon-xs accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </summary>
-        <div class="accordion-inline-body">
-          <form method="post" action="/notifications/{{ channel.id }}" hx-post="/notifications/{{ channel.id }}"
+
+        <div class="channel-meta-strip">
+          <span class="meta-chip">{{ {'always': '每次推送', 'fail_only': '仅异常', 'on_change': '状态变化'}.get(channel.strategy, '未知策略（停止推送）') }}</span>
+          {% if channel.config.get('chat_id') %}
+            <span class="meta-chip">目标 {{ channel.config.chat_id }}</span>
+          {% elif channel.config.get('open_id') %}
+            <span class="meta-chip">目标 {{ channel.config.open_id }}</span>
+          {% endif %}
+          <span class="id-badge">#{{ channel.id }}</span>
+        </div>
+
+        <p class="channel-delivery-line">
+          近 24 小时：成功 <b class="num">{{ delivery.sent }}</b> · 跳过 <b class="num">{{ delivery.suppressed }}</b> · 失败 <b class="num">{{ delivery.failed }}</b> · 待重试 <b class="num">{{ delivery.pending }}</b>
+          {%- if safe_error %} · 最近异常 {{ _error_labels[safe_error] }}（<code>{{ safe_error }}</code>）{% endif %}
+          {%- if delivery.last_failed_at %} · 最近失败：{{ delivery.last_failed_at|display_time('Asia/Shanghai') }}{% endif %}
+          {%- if delivery.next_retry_at %} · 下次重试 {{ delivery.next_retry_at|display_time('Asia/Shanghai') }}{% endif %}
+        </p>
+        {% if not channel.credentials_readable %}
+          <p class="error" role="alert">配置密文无法读取，请检查原主密钥和备份；不要重新生成或替换主密钥。</p>
+        {% endif %}
+
+        <details class="accordion-inline">
+          <summary class="accordion-inline-summary">
+            <span>修改配置 / 策略</span>
+            <svg class="icon icon-xs accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="accordion-inline-body">
+            <form method="post" action="/notifications/{{ channel.id }}" hx-post="/notifications/{{ channel.id }}"
+                  hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="find button">
+              {{ form_tokens(csrf_token) }}
+              <input type="hidden" name="kind" value="{{ channel.kind }}">
+              <input type="hidden" name="expected_revision" value="{{ channel.revision }}">
+              {{ fields(channel.kind, channel) }}
+              <p class="muted">敏感字段留空保留原密文；清空必需凭据时须同时停用。页面已变旧时会拒绝覆盖，请刷新后重试。</p>
+              <div class="form-actions">
+                <button class="btn btn-primary btn-with-spinner" type="submit">
+                  <span class="btn-spinner" aria-hidden="true"></span>
+                  <span class="btn-label">保存修改</span>
+                </button>
+                <span class="htmx-indicator sr-only" role="status">正在保存…</span>
+              </div>
+            </form>
+          </div>
+        </details>
+
+        <div class="channel-card-foot">
+          <form method="post" action="/notifications/{{ channel.id }}/test" hx-post="/notifications/{{ channel.id }}/test"
                 hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="find button">
             {{ form_tokens(csrf_token) }}
-            <input type="hidden" name="kind" value="{{ channel.kind }}">
+            <button type="submit" class="btn btn-sm btn-with-spinner">
+              <svg class="icon icon-xs icon-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-label">测试发送</span>
+            </button>
+            <span class="htmx-indicator sr-only" role="status">正在单次发送测试通知…</span>
+          </form>
+          <form method="post" action="/notifications/{{ channel.id }}/delete"
+                hx-post="/notifications/{{ channel.id }}/delete" hx-target="#notification-channels" hx-swap="outerHTML"
+                hx-disabled-elt="find button" hx-confirm="确认删除此通知渠道？未发送通知不会自动转投其他渠道。" data-confirm-label="确认删除"
+                data-confirm-subject="{{ channel.name }}">
+            {{ form_tokens(csrf_token) }}
             <input type="hidden" name="expected_revision" value="{{ channel.revision }}">
-            {{ fields(channel.kind, channel) }}
-            <p class="muted">敏感字段留空保留原密文；清空必需凭据时须同时停用。页面已变旧时会拒绝覆盖，请刷新后重试。</p>
-            <div class="form-actions">
-              <button class="primary btn-with-spinner" type="submit">
-                <span class="btn-spinner" aria-hidden="true"></span>
-                <span>保存修改</span>
-              </button>
-              <span class="htmx-indicator sr-only" role="status">正在保存…</span>
-            </div>
+            <button class="btn btn-sm btn-ghost-danger danger" type="submit">删除渠道</button>
           </form>
         </div>
-      </details>
-      <div class="actions actions-spaced">
-        <form method="post" action="/notifications/{{ channel.id }}/test" hx-post="/notifications/{{ channel.id }}/test"
-              hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="find button">
-          {{ form_tokens(csrf_token) }}
-          <button type="submit" class="btn-with-spinner">
-            <svg class="icon icon-xs icon-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-            <span class="btn-spinner" aria-hidden="true"></span>
-            <span>测试发送</span>
-          </button>
-          <span class="htmx-indicator sr-only" role="status">正在单次发送测试通知…</span>
-        </form>
-        <form method="post" action="/notifications/{{ channel.id }}/delete"
-              hx-post="/notifications/{{ channel.id }}/delete" hx-target="#notification-channels" hx-swap="outerHTML"
-              hx-disabled-elt="find button" hx-confirm="确认删除此通知渠道？未发送通知不会自动转投其他渠道。" data-confirm-label="确认删除"
-              data-confirm-subject="{{ channel.name }}">
-          {{ form_tokens(csrf_token) }}
-          <input type="hidden" name="expected_revision" value="{{ channel.revision }}">
-          <button class="danger btn-ghost-danger" type="submit">删除渠道</button>
-        </form>
+      </article>
+    {% else %}
+      <div class="hint-card">
+        <h3>暂无通知渠道</h3>
+        <p>未配置渠道时签到照常记录，但不会主动推送。添加并测试一个渠道即可接收结果。</p>
       </div>
-    </article>
-  {% else %}
-    <p class="empty">暂无通知渠道。请在下方添加并测试；未配置渠道时签到照常记录，但不会主动推送。</p>
-  {% endfor %}
+    {% endfor %}
+  </div>
 </section>

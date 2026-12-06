@@ -1,12 +1,9 @@
 {% extends 'base.html' %}
 {% from '_form_macros.html' import form_tokens %}{% block title %}账号管理 · 签到管理{% endblock %}
+{% block mobile_title %}账号管理{% endblock %}
 {% block content %}
   <div class="page-heading">
     <div>
-      <div class="page-badge">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span>执行调度与凭据中心</span>
-      </div>
       <h1>账号管理</h1>
       <p class="muted">手动签到与定时任务共用执行入口。人工暂停需要核查后单独解除。</p>
     </div>
@@ -14,18 +11,18 @@
       <form method="post" action="/accounts/trigger-all" hx-post="/accounts/trigger-all" hx-target="#batch-progress"
             hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit>
         {{ form_tokens(csrf_token, request_id()) }}
-        <button class="primary btn-with-spinner" type="submit">
+        <button class="btn btn-primary btn-with-spinner" type="submit">
           <svg class="icon icon-sm icon-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
           <span class="btn-spinner" aria-hidden="true"></span>
-          <span>全部立即签到</span>
+          <span class="btn-label">全部立即签到</span>
         </button>
         <span class="htmx-indicator sr-only" role="status">正在执行全部签到的受理，请稍候…</span>
       </form>
-      <button type="button" class="btn-with-spinner" hx-get="/accounts" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="this">
+      <button type="button" class="btn" hx-get="/accounts" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="this">
         <svg class="icon icon-sm icon-spin-on-req" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         <span>刷新列表</span>
       </button>
-      <button type="button" class="btn-subtle" data-open-add-account>
+      <button type="button" class="btn btn-subtle" data-open-add-account>
         <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
         <span>添加账号</span>
       </button>
@@ -38,7 +35,7 @@
   {% else %}
     <div id="batch-progress"></div>
   {% endif %}
-  <section class="panel accounts-panel">
+  <section class="panel accounts-panel is-entering">
     <div class="toolbar" aria-label="账号筛选">
       <div class="toolbar-filters">
         <div class="filter-chip-group" role="group" aria-label="按状态筛选">
@@ -93,63 +90,60 @@
     {% endif %}
   </div>
   <div id="account-history" class="drawer-host" data-drawer-host></div>
-  <section class="panel add-account-panel" id="add-account-section">
-    <details id="add-account-details" class="accordion-card"{% if not accounts %} open{% endif %}>
-      <summary class="accordion-summary">
-        <span class="accordion-title">
-          <span class="accordion-icon" aria-hidden="true">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg>
-          </span>
-          <span>添加账号</span>
-        </span>
-        <span class="accordion-chevron" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-        </span>
-      </summary>
-      <div class="accordion-body">
-        <form method="post" action="/accounts" hx-post="/accounts" hx-target="#account-rows" hx-swap="innerHTML"
-              hx-disabled-elt="find button" data-reset-on-success>
-          {{ form_tokens(csrf_token) }}
-          <div class="form-grid">
-            <label>
-              账号名称
-              <input name="name" required maxlength="120" autocomplete="off" placeholder="例如：主力账号">
-            </label>
-            <label>
-              站点
-              <select name="site_key" required>
-                {% for site in sites %}
-                  <option value="{{ site.key }}" data-auth-default="{{ site.recommended_auth_type }}" data-site-kind="{{ site.kind }}" data-timezone="{{ site.timezone }}">{{ site.name }}</option>
-                {% endfor %}
-              </select>
-            </label>
-            <label class="full">
-              账号代理（可选）
-              <div class="input-with-toggle">
-                <input name="proxy_override" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
-                <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
-              </div>
-              <small>账号代理优先于站点代理；留空使用站点代理或直连。认证信息仅写入，不回填。</small>
-            </label>
-            <label class="full">
-              备注
-              <textarea name="note" maxlength="2000" rows="2" placeholder="可选备注信息"></textarea>
-            </label>
-          </div>
-          {% with account=none %}
-            {% include '_schedule_fields.html' %}
-          {% endwith %}
-          {% include '_credential_fields.html' %}
-          <p class="muted">新建账号默认启用定时签到；Cookie 有效期未知，导入后由首次运行验证。</p>
-          <div class="form-actions">
-            <button class="primary btn-with-spinner" type="submit">
-              <span class="btn-spinner" aria-hidden="true"></span>
-              <span>加密保存账号</span>
-            </button>
-            <span class="htmx-indicator sr-only" role="status">正在保存…</span>
-          </div>
-        </form>
+  <div id="add-account-drawer" class="drawer-host" data-drawer-host>
+    <section class="drawer-card" role="dialog" aria-modal="true" aria-labelledby="add-account-heading">
+      <div class="drawer-card-head">
+        <div>
+          <h2 id="add-account-heading" data-fragment-focus tabindex="-1">添加账号</h2>
+          <p class="drawer-subhead">凭据只写入加密保险箱，保存后不会回显。</p>
+        </div>
+        <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
-    </details>
-  </section>
+      <form method="post" action="/accounts" hx-post="/accounts" hx-target="#account-rows" hx-swap="innerHTML"
+            hx-disabled-elt="find button" data-reset-on-success data-drawer-submit>
+        {{ form_tokens(csrf_token) }}
+        <div class="form-grid">
+          <label>
+            账号名称
+            <input name="name" required maxlength="120" autocomplete="off" placeholder="例如：主力账号">
+          </label>
+          <label>
+            站点
+            <select name="site_key" required>
+              {% for site in sites %}
+                <option value="{{ site.key }}" data-auth-default="{{ site.recommended_auth_type }}" data-site-kind="{{ site.kind }}" data-timezone="{{ site.timezone }}">{{ site.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="full">
+            账号代理（可选）
+            <div class="input-with-toggle">
+              <input name="proxy_override" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
+              <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+            </div>
+            <small>账号代理优先于站点代理；留空使用站点代理或直连。</small>
+          </label>
+          <label class="full">
+            备注
+            <textarea name="note" maxlength="2000" rows="2" placeholder="可选备注信息"></textarea>
+          </label>
+        </div>
+        {% with account=none %}
+          {% include '_schedule_fields.html' %}
+        {% endwith %}
+        {% include '_credential_fields.html' %}
+        <p class="muted">新建账号默认启用定时签到；Cookie 有效期未知，导入后由首次运行验证。</p>
+        <div class="form-actions">
+          <button class="btn btn-primary btn-with-spinner" type="submit">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">加密保存账号</span>
+          </button>
+          <button type="button" class="btn btn-ghost" data-close-drawer>取消</button>
+          <span class="htmx-indicator sr-only" role="status">正在保存…</span>
+        </div>
+      </form>
+    </section>
+  </div>
 {% endblock %}

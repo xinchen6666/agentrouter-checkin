@@ -79,8 +79,8 @@ async def test_ten_unknown_already_logs_count_account_days_without_guessing_rewa
     assert stats["success"] == 2 and stats["run_count"] == 2
     assert all(row["reward_known"] is False for row in env.checkins.get_run_history(first))
     html, reply = render_stats(stats), await bot_stats(env)
-    assert "今日确认奖励</span><strong>金额未确认" in html
-    assert "累计确认奖励</span><strong>金额未确认" in html
+    assert "今日确认奖励</span><strong class=\"reward-value is-strong\">金额未确认" in html
+    assert "累计确认奖励</span><strong class=\"reward-value\">金额未确认" in html
     assert "今日确认奖励：金额未确认（2 个账号日）" in reply
     assert "累计确认奖励：金额未确认（6 个账号日）" in reply
     assert "AgentRouter（2026-12-02，Asia/Shanghai）：今日 金额未确认（2 个账号日）；累计 金额未确认（6 个账号日）" in reply
@@ -101,8 +101,8 @@ async def test_mixed_confirmations_resolve_unknowns_and_survive_later_failure(en
     assert stats["success"] == 2 and stats["failed"] == 2
     assert stats["run_count"] == 9 and stats["run_counts"]["failed"] == 2
     html, reply = render_stats(stats), await bot_stats(env)
-    assert "今日确认奖励</span><strong>$25.00<small>另有 2 个账号日金额未确认" in html
-    assert "累计确认奖励</span><strong>$25.00<small>另有 3 个账号日金额未确认" in html
+    assert "今日确认奖励</span><strong class=\"reward-value is-strong\">$25.00<small>另有 2 个账号日金额未确认" in html
+    assert "累计确认奖励</span><strong class=\"reward-value\">$25.00<small>另有 3 个账号日金额未确认" in html
     assert "今日确认奖励：$25.00（另有 2 个账号日金额未确认）" in reply
     assert "累计确认奖励：$25.00（另有 3 个账号日金额未确认）" in reply
     assert "今日 $25.00（另有 2 个账号日金额未确认）；累计 $25.00（另有 3 个账号日金额未确认）" in reply
@@ -117,8 +117,8 @@ async def test_explicit_zero_and_positive_amounts_are_both_known(env, confirmed,
     assert env.checkins.get_run_history(identifier)[0]["reward_known"] is True
     rendered = f"${reward:.2f}"
     html, reply = render_stats(stats), await bot_stats(env)
-    assert f"今日确认奖励</span><strong>{rendered}</strong>" in html
-    assert f"累计确认奖励</span><strong>{rendered}</strong>" in html
+    assert f"今日确认奖励</span><strong class=\"reward-value is-strong\">{rendered}</strong>" in html
+    assert f"累计确认奖励</span><strong class=\"reward-value\">{rendered}</strong>" in html
     assert f"今日确认奖励：{rendered}" in reply
     assert f"累计确认奖励：{rendered}" in reply
 
@@ -128,7 +128,7 @@ async def test_no_record_has_no_unknown_or_confirmed_account_days(env):
     stats = env.checkins.get_stats()
     assert_reward_counts(stats, 0, 0, 0)
     assert stats["not_run"] == 1
-    assert "今日确认奖励</span><strong>暂无记录</strong>" in render_stats(stats)
+    assert "今日确认奖励</span><strong class=\"reward-value is-strong\">暂无记录</strong>" in render_stats(stats)
     assert "今日确认奖励：暂无记录" in await bot_stats(env)
 
 

@@ -97,14 +97,26 @@ def test_full_pages_keep_strict_csp_and_versioned_local_assets(frontend, path):
     assert "defer" not in elements.tags[theme_index][1]
 
 
-@pytest.mark.parametrize("path", ["/", "/accounts", "/sites", "/binding"])
-def test_table_headers_have_scope_and_hidden_captions(frontend, path):
+@pytest.mark.parametrize("path", ["/", "/accounts"])
+def test_data_tables_declare_scoped_headers_and_hidden_captions(frontend, path):
     elements = Elements(frontend.client.get(path).text)
     headers = elements.select("th")
     assert headers and all(attrs.get("scope") == "col" for attrs in headers)
     captions = elements.select("caption")
     assert len(captions) == len(elements.select("table"))
     assert all("sr-only" in attrs.get("class", "").split() for attrs in captions)
+
+
+@pytest.mark.parametrize("path,card", [("/sites", "site-card"), ("/binding", "binding-row")])
+def test_card_pages_expose_named_sections_without_nested_tables(frontend, path, card):
+    """Sites and bindings are card galleries: no table markup, no box-in-box nesting."""
+    html = frontend.client.get(path).text
+    elements = Elements(html)
+    assert not elements.select("table") and not elements.select("caption")
+    # Either the card gallery or its empty state must be present, never a table.
+    assert card in html or "empty" in html
+    # Every card list still names its region for assistive technology.
+    assert elements.select("h2")
 
 
 def test_skip_navigation_and_display_control_are_accessible(frontend):

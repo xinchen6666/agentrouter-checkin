@@ -1,124 +1,130 @@
 {% from '_form_macros.html' import form_tokens %}
-<section id="site-list" class="panel">
+<section id="site-list" class="is-entering">
   {% if notice %}
     <p class="notice" role="status" data-toast-sync>{{ notice }}</p>
   {% endif %}
-  <div class="table-scroll">
-    <table class="sites-table">
-      <caption class="sr-only">站点协议、域名、运行设置与管理操作</caption>
-      <thead>
-        <tr>
-          <th scope="col">站点 / key</th>
-          <th scope="col">协议</th>
-          <th scope="col">主域名 / 备用域名</th>
-          <th scope="col">站点代理 / 退出方法</th>
-          <th scope="col">时区 / 状态</th>
-          <th scope="col">运行设置</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for site in sites %}
-          <tr>
-            <td>
-              <strong>{{ site.name }}</strong>
-              <small><code>{{ site.key }}</code> · {{ '内置' if site.is_builtin else '自定义' }}</small>
-            </td>
-            <td>
-              <span class="badge">{{ site.kind }}</span>
-            </td>
-            <td>
-              <code>{{ site.base_url }}</code>
-              <small>备用域名：{{ site.backup_urls|join('、') if site.backup_urls else '未设置' }}</small>
-            </td>
-            <td>
-              {{ site.proxy_url or '未设置（直连）' }}
-              <small>退出方法：{{ site.logout_method }}</small>
-            </td>
-            <td>
-              {{ site.timezone }}
-              <small><span class="badge {{ 'ok' if site.enabled else '' }}"><span class="badge-dot" aria-hidden="true"></span>{{ '启用' if site.enabled else '停用' }}</span></small>
-            </td>
-            <td>
-              <div class="actions-compact">
-                <details id="site-runtime-dialog-{{ site.key }}" class="runtime-inline-details" data-runtime-panel>
-                  <summary class="runtime-inline-summary">
-                    <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-                    <span>配置代理 / 退出 / 启停</span>
-                  </summary>
-                  <div class="runtime-inline-body">
-                    <div class="runtime-modal-card">
-                    <div class="runtime-modal-head">
-                      <div>
-                        <h3 id="site-runtime-heading-{{ site.key }}" data-fragment-focus tabindex="-1">{{ site.name }} · 运行设置</h3>
-                        <small><code>{{ site.key }}</code> · 留空代理字段保持原加密配置</small>
-                      </div>
-                      <button type="button" class="drawer-close" data-close-runtime-panel aria-label="关闭设置">
-                        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-                      </button>
-                    </div>
-                    <form method="post" action="/sites/{{ site.key }}/runtime" hx-post="/sites/{{ site.key }}/runtime"
-                          hx-target="#site-list" hx-swap="outerHTML" hx-disabled-elt="find button">
-                      {{ form_tokens(csrf_token) }}
-                      <div class="form-grid">
-                        <label class="full">
-                          新站点代理（留空保留）
-                          <div class="input-with-toggle">
-                            <input name="proxy_url" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
-                            <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
-                          </div>
-                        </label>
-                        <label class="full checkbox">
-                          <input type="checkbox" name="clear_proxy" value="true">
-                          <span>清空站点代理</span>
-                        </label>
-                        <label>
-                          退出方法
-                          <select name="logout_method">
-                            <option value="GET"{% if site.logout_method == 'GET' %} selected{% endif %}>GET</option>
-                            <option value="POST"{% if site.logout_method == 'POST' %} selected{% endif %}>POST</option>
-                          </select>
-                        </label>
-                        <label>
-                          状态
-                          <select name="enabled">
-                            <option value="true"{% if site.enabled %} selected{% endif %}>启用</option>
-                            <option value="false"{% if not site.enabled %} selected{% endif %}>停用</option>
-                          </select>
-                        </label>
-                      </div>
-                      <div class="form-actions">
-                        <button class="primary btn-with-spinner" type="submit">
-                          <span class="btn-spinner" aria-hidden="true"></span>
-                          <span>保存</span>
-                        </button>
-                        <span class="htmx-indicator sr-only">正在保存…</span>
-                      </div>
-                    </form>
-                    </div>
+  <div class="sites-grid">
+    {% for site in sites %}
+      <article class="site-card">
+        <div class="site-card-head">
+          <div class="site-card-title">
+            <span class="site-identity" aria-hidden="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/></svg>
+            </span>
+            <div>
+              <h3>{{ site.name }}</h3>
+              <span class="id-badge">{{ site.key }}</span>
+            </div>
+          </div>
+          <div class="badge-row">
+            <span class="badge">{{ '内置' if site.is_builtin else '自定义' }}</span>
+            <span class="badge {{ 'ok' if site.enabled else '' }}"><span class="badge-dot" aria-hidden="true"></span>{{ '启用' if site.enabled else '停用' }}</span>
+          </div>
+        </div>
+
+        <dl class="site-facts">
+          <div class="site-fact">
+            <dt>协议</dt>
+            <dd><span class="meta-chip">{{ site.kind }}</span></dd>
+          </div>
+          <div class="site-fact">
+            <dt>时区</dt>
+            <dd>{{ site.timezone }}</dd>
+          </div>
+          <div class="site-fact">
+            <dt>站点代理</dt>
+            <dd>{{ site.proxy_url or '未设置（直连）' }}</dd>
+          </div>
+          <div class="site-fact">
+            <dt>退出方法</dt>
+            <dd>{{ site.logout_method }}</dd>
+          </div>
+        </dl>
+
+        <div class="site-domains">
+          <span class="site-domain">{{ site.base_url }}</span>
+          {% for backup in site.backup_urls or [] %}
+            <span class="site-domain">备用：{{ backup }}</span>
+          {% else %}
+            <span class="site-domain">备用域名：未设置</span>
+          {% endfor %}
+        </div>
+
+        <div class="site-card-foot">
+          <details id="site-runtime-dialog-{{ site.key }}" class="runtime-inline-details" data-runtime-panel>
+            <summary class="runtime-inline-summary">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span>运行设置</span>
+            </summary>
+            <div class="runtime-inline-body">
+              <div class="runtime-modal-card">
+                <div class="runtime-modal-head">
+                  <div>
+                    <h3 id="site-runtime-heading-{{ site.key }}" data-fragment-focus tabindex="-1">{{ site.name }} · 运行设置</h3>
+                    <small>留空代理字段保持原加密配置</small>
                   </div>
-                </details>
-                {% if not site.is_builtin %}
-                  <a class="button btn-sm" href="/sites/{{ site.key }}/edit" hx-get="/sites/{{ site.key }}/edit" hx-target="#site-editor" hx-swap="innerHTML" data-opens-drawer="#site-editor">
-                    <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                    <span>编辑自定义站点</span>
-                  </a>
-                  <form method="post" action="/sites/{{ site.key }}/delete" hx-post="/sites/{{ site.key }}/delete"
-                        hx-target="#site-list" hx-swap="outerHTML" hx-confirm="仅能删除没有关联账号和历史运行证据的自定义站点。确认删除此配置？"
-                        data-confirm-label="确认删除" data-confirm-subject="{{ site.name }}" hx-disabled-elt="find button">
-                    {{ form_tokens(csrf_token) }}
-                    <button class="danger btn-sm btn-ghost-danger" type="submit">删除站点</button>
-                  </form>
-                {% endif %}
+                  <button type="button" class="icon-btn drawer-close" data-close-runtime-panel aria-label="关闭设置">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                  </button>
+                </div>
+                <form method="post" action="/sites/{{ site.key }}/runtime" hx-post="/sites/{{ site.key }}/runtime"
+                      hx-target="#site-list" hx-swap="outerHTML" hx-disabled-elt="find button">
+                  {{ form_tokens(csrf_token) }}
+                  <div class="form-grid">
+                    <label class="full">
+                      新站点代理（留空保留）
+                      <div class="input-with-toggle">
+                        <input name="proxy_url" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
+                        <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+                      </div>
+                    </label>
+                    <label class="full checkbox">
+                      <input type="checkbox" name="clear_proxy" value="true">
+                      <span>清空站点代理</span>
+                    </label>
+                    <label>
+                      退出方法
+                      <select name="logout_method">
+                        <option value="GET"{% if site.logout_method == 'GET' %} selected{% endif %}>GET</option>
+                        <option value="POST"{% if site.logout_method == 'POST' %} selected{% endif %}>POST</option>
+                      </select>
+                    </label>
+                    <label>
+                      状态
+                      <select name="enabled">
+                        <option value="true"{% if site.enabled %} selected{% endif %}>启用</option>
+                        <option value="false"{% if not site.enabled %} selected{% endif %}>停用</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-actions">
+                    <button class="btn btn-primary btn-with-spinner" type="submit">
+                      <span class="btn-spinner" aria-hidden="true"></span>
+                      <span class="btn-label">保存</span>
+                    </button>
+                    <span class="htmx-indicator sr-only">正在保存…</span>
+                  </div>
+                </form>
               </div>
-            </td>
-          </tr>
-        {% else %}
-          <tr>
-            <td colspan="6" class="empty">暂无站点。</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+            </div>
+          </details>
+          {% if not site.is_builtin %}
+            <a class="btn btn-sm" href="/sites/{{ site.key }}/edit" hx-get="/sites/{{ site.key }}/edit" hx-target="#site-editor" hx-swap="innerHTML" data-opens-drawer="#site-editor">
+              <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+              <span>编辑自定义站点</span>
+            </a>
+            <form method="post" action="/sites/{{ site.key }}/delete" hx-post="/sites/{{ site.key }}/delete"
+                  hx-target="#site-list" hx-swap="outerHTML" hx-confirm="仅能删除没有关联账号和历史运行证据的自定义站点。确认删除此配置？"
+                  data-confirm-label="确认删除" data-confirm-subject="{{ site.name }}" hx-disabled-elt="find button">
+              {{ form_tokens(csrf_token) }}
+              <button class="btn btn-sm btn-ghost-danger danger" type="submit">删除站点</button>
+            </form>
+          {% endif %}
+        </div>
+      </article>
+    {% else %}
+      <p class="empty">暂无站点。</p>
+    {% endfor %}
   </div>
 </section>
 {% if clear_site_editor %}

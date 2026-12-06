@@ -1,127 +1,124 @@
 {% extends 'base.html' %}
 {% from '_form_macros.html' import form_tokens %}
 {% block title %}通知设置 · 签到管理{% endblock %}
+{% block mobile_title %}通知设置{% endblock %}
 {% block content %}
   <div class="page-heading">
     <div>
-      <div class="page-badge">
-        <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
-        <span>推送渠道与告警策略</span>
-      </div>
       <h1>通知设置</h1>
-      <p class="muted">新建渠道默认每次推送，含成功；已有渠道的策略保留，可在下方切换。渠道配置与策略修改立即用于后续推送，无需重启；Bot 指令连接的应用身份仍由启动配置管理。</p>
+      <p class="muted">渠道配置与策略修改立即用于后续推送，无需重启；Bot 指令连接的应用身份仍由启动配置管理。</p>
     </div>
     <div class="heading-actions">
-      <button type="button" class="btn-with-spinner" hx-get="/notifications" hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="this">
+      <button type="button" class="btn" hx-get="/notifications" hx-target="#notification-channels" hx-swap="outerHTML" hx-disabled-elt="this">
         <svg class="icon icon-sm icon-spin-on-req" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         <span>刷新设置</span>
       </button>
+      <button type="button" class="btn btn-primary" data-open-add-channel>
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <span>添加渠道</span>
+      </button>
     </div>
   </div>
-  <section class="panel strategy-overview-panel">
+
+  <section class="panel strategy-overview-panel is-entering">
     <div class="section-heading">
       <div class="section-title-group">
-        <span class="section-icon is-ok" aria-hidden="true">
+        <span class="section-icon" aria-hidden="true">
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         </span>
-        <h2>选择适合你的通知策略</h2>
+        <h2>通知策略</h2>
       </div>
       <span class="muted">测试仅发通知，不触发签到；密钥仅写入不回显</span>
     </div>
     <div class="strategy-cards">
       <article class="strategy-card is-default">
         <div class="strategy-card-head">
-          <strong>每次推送</strong>
+          <b>每次推送</b>
           <span class="badge ok">默认</span>
         </div>
-        <p>成功、已签到及异常均提醒，适合希望每日确认签到回执的场景。</p>
+        <p>成功、已签到及异常均提醒，适合希望每日确认签到回执。</p>
       </article>
       <article class="strategy-card">
         <div class="strategy-card-head">
-          <strong>仅异常</strong>
+          <b>仅异常</b>
           <span class="badge warn">静默优先</span>
         </div>
         <p>仅在失败、待核验或需人工处理时提醒，日常成功保持安静。</p>
       </article>
       <article class="strategy-card">
         <div class="strategy-card-head">
-          <strong>状态变化</strong>
+          <b>状态变化</b>
           <span class="badge">智能去重</span>
         </div>
         <p>状态变化或需要关注时提醒，连续成功的第二天通常不推送。</p>
       </article>
     </div>
-    <p class="muted strategy-footnote">推荐首次配置后点击“测试发送”验证目标会话；无法确认送达时不会自动重复发送。凭据、Webhook 地址与代理认证信息只写入密文。</p>
+    <p class="strategy-footnote">新建渠道默认每次推送；已有渠道的策略保留。建议首次配置后测试发送验证目标会话，无法确认送达时不会自动重复发送。</p>
   </section>
+
   {% include '_notifications.html' %}
+
   {% from '_notification_fields.html' import fields with context %}
-  <section class="panel add-channel-panel">
-    <div class="section-heading">
-      <div class="section-title-group">
-        <span class="section-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-        </span>
+  <div id="add-channel-drawer" class="drawer-host" data-drawer-host>
+    <section class="drawer-card" role="dialog" aria-modal="true" aria-labelledby="add-channel-heading">
+      <div class="drawer-card-head">
         <div>
-          <h2>添加通知渠道</h2>
-          <small>支持多个独立渠道。Telegram 代理仅用于该渠道，不影响飞书或站点直连。暂不填写必需凭据时请先将渠道设为停用。</small>
+          <h2 id="add-channel-heading" data-fragment-focus tabindex="-1">添加通知渠道</h2>
+          <p class="drawer-subhead">Telegram 代理仅用于该渠道；暂不填写必需凭据时请先设为停用。</p>
         </div>
+        <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
-    </div>
-    <div class="platform-selector" data-platform-selector hidden role="tablist" aria-label="选择通知渠道类型">
-      <button type="button" class="platform-card is-active" role="tab" aria-selected="true" data-platform-tab="feishu_hook" id="platform-tab-feishu_hook" aria-controls="platform-panel-feishu_hook">
-        <span class="platform-card-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-        </span>
-        <span class="platform-card-text">
-          <strong>飞书群机器人 Webhook</strong>
-          <small>快速接入群聊通知，可选签名校验</small>
-        </span>
-      </button>
-      <button type="button" class="platform-card" role="tab" aria-selected="false" data-platform-tab="feishu_app" id="platform-tab-feishu_app" aria-controls="platform-panel-feishu_app">
-        <span class="platform-card-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><path d="M9 9h6v6H9z"/></svg>
-        </span>
-        <span class="platform-card-text">
-          <strong>飞书自建应用</strong>
-          <small>支持交互式卡片与指定群/用户</small>
-        </span>
-      </button>
-      <button type="button" class="platform-card" role="tab" aria-selected="false" data-platform-tab="telegram" id="platform-tab-telegram" aria-controls="platform-panel-telegram">
-        <span class="platform-card-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-        </span>
-        <span class="platform-card-text">
-          <strong>Telegram Bot</strong>
-          <small>支持独立代理与频道/群组直发</small>
-        </span>
-      </button>
-    </div>
-    <div class="platform-forms" data-platform-forms>
-      {% for kind, label in [('feishu_hook', '飞书群机器人 Webhook'), ('feishu_app', '飞书自建应用'), ('telegram', 'Telegram Bot')] %}
-        <details class="accordion-card platform-panel{% if loop.first %} is-active{% endif %}" data-platform-panel="{{ kind }}" id="platform-panel-{{ kind }}"{% if loop.first %} open{% endif %}>
-          <summary class="accordion-summary">
-            <span class="accordion-title">添加 {{ label }}</span>
-            <span class="accordion-chevron" aria-hidden="true">
-              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-            </span>
-          </summary>
-          <div class="accordion-body">
+      <div class="platform-selector" data-platform-selector hidden role="tablist" aria-label="选择通知渠道类型">
+        <button type="button" class="platform-card is-active" role="tab" aria-selected="true" data-platform-tab="feishu_hook" id="platform-tab-feishu_hook" aria-controls="platform-panel-feishu_hook">
+          <span class="platform-card-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </span>
+          <span class="platform-card-text">
+            <b>飞书群机器人</b>
+            <span>Webhook 接入群聊</span>
+          </span>
+        </button>
+        <button type="button" class="platform-card" role="tab" aria-selected="false" data-platform-tab="feishu_app" id="platform-tab-feishu_app" aria-controls="platform-panel-feishu_app">
+          <span class="platform-card-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><path d="M9 9h6v6H9z"/></svg>
+          </span>
+          <span class="platform-card-text">
+            <b>飞书自建应用</b>
+            <span>卡片与指定目标</span>
+          </span>
+        </button>
+        <button type="button" class="platform-card" role="tab" aria-selected="false" data-platform-tab="telegram" id="platform-tab-telegram" aria-controls="platform-panel-telegram">
+          <span class="platform-card-icon" aria-hidden="true">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </span>
+          <span class="platform-card-text">
+            <b>Telegram Bot</b>
+            <span>独立代理直发</span>
+          </span>
+        </button>
+      </div>
+      <div class="platform-forms" data-platform-forms>
+        {% for kind, label in [('feishu_hook', '飞书群机器人 Webhook'), ('feishu_app', '飞书自建应用'), ('telegram', 'Telegram Bot')] %}
+          <div class="platform-panel{% if loop.first %} is-active{% endif %}" data-platform-panel="{{ kind }}" id="platform-panel-{{ kind }}"{% if not loop.first %} hidden{% endif %}>
             <form method="post" action="/notifications" hx-post="/notifications" hx-target="#notification-channels"
-                  hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success>
+                  hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success data-drawer-submit>
               {{ form_tokens(csrf_token) }}
               <input type="hidden" name="kind" value="{{ kind }}">
               {{ fields(kind) }}
               <div class="form-actions">
-                <button class="primary btn-with-spinner" type="submit">
+                <button class="btn btn-primary btn-with-spinner" type="submit">
                   <span class="btn-spinner" aria-hidden="true"></span>
-                  <span>加密保存渠道</span>
+                  <span class="btn-label">加密保存渠道</span>
                 </button>
+                <button type="button" class="btn btn-ghost" data-close-drawer>取消</button>
                 <span class="htmx-indicator sr-only" role="status">正在保存配置…</span>
               </div>
             </form>
           </div>
-        </details>
-      {% endfor %}
-    </div>
-  </section>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
 {% endblock %}
