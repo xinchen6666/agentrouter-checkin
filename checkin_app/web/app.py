@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import inspect
 import json
 import logging
@@ -225,6 +226,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
             return
         if services is not None:
             app.state.services = services
+            sync_admin_auth(services)
             app.state.ready = True
             try:
                 yield
@@ -240,6 +242,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         try:
             runtime = assembly.build_runtime(settings)
             app.state.runtime, app.state.services = runtime, runtime.services
+            sync_admin_auth(runtime.services)
             if settings.background_tasks_enabled:
                 await runtime.start()
             app.state.ready = True
@@ -274,6 +277,17 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     admin_auth = (AdminCredentials(settings.admin_username.strip(), settings.configured_password_hash().strip())
                   if login_enabled else None)
     limiter = LoginRateLimiter()
+
+    def sync_admin_auth(svc: WebServices) -> None:
+        if not login_enabled or admin_auth is None:
+            return
+        store = getattr(svc, "admin_auth_store", None)
+        if store is None:
+            return
+        loaded_user, loaded_hash = store.load(
+            settings.admin_username.strip(), settings.configured_password_hash().strip()
+        )
+        admin_auth.update(loaded_user, loaded_hash)
     # Login page assets only; every business route stays strictly authenticated.
     _LOGIN_PATHS = {"/login", "/logout"}
     _PUBLIC_ASSETS = {"theme.js", "login.js", "favicon.svg", "app.css"}
@@ -342,7 +356,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     def render(request: Request, name: str, *, status_code: int = 200, headers: dict | None = None, **context):
         return templates.TemplateResponse(request=request, name=name, context={
             "csrf_token": request.state.csrf_token, "active": request.url.path,
-            "admin_username": settings.admin_username if login_enabled else None,
+            "admin_username": admin_auth.username if admin_auth else None,
             "login_enabled": login_enabled, "login_page": name == "login.html", **context,
         }, status_code=status_code, headers=headers)
 
@@ -431,6 +445,57 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(SESSION_COOKIE, path="/")
         response.delete_cookie(_CSRF_COOKIE, path="/")
+        return response
+
+    @app.post("/admin/password")
+    async def change_admin_password(
+        request: Request,
+        current_password: Annotated[str, Form(max_length=1024)] = "",
+        new_username: Annotated[str, Form(max_length=64)] = "",
+        new_password: Annotated[str, Form(max_length=1024)] = "",
+        confirm_password: Annotated[str, Form(max_length=1024)] = "",
+    ):
+        if not login_enabled or admin_auth is None:
+            raise WebError(404, "未启用管理员账号登录。")
+        await csrf(request)
+        if not current_password or not await run_in_threadpool(admin_auth.verify, admin_auth.username, current_password):
+            raise WebError(422, "当前密码不正确。")
+        target_username = new_username.strip() or admin_auth.username
+        if (not target_username or len(target_username) > 64 or "~" in target_username
+                or any(ch.isspace() or ord(ch) < 0x20 for ch in target_username)):
+            raise WebError(422, "管理员账号名不能包含空白或特殊控制字符，且长度为 1–64 位。")
+        if len(new_password) < 8:
+            raise WebError(422, "新密码长度至少为 8 位。")
+        if not _equal(new_password, confirm_password):
+            raise WebError(422, "两次输入的新密码不一致。")
+        new_hash = await run_in_threadpool(admin_auth.hash_password, new_password)
+        svc = get_services(request)
+        store = getattr(svc, "admin_auth_store", None)
+        if store is not None:
+            await _service(
+                store.save, target_username, new_hash,
+                settings.admin_username.strip(), settings.configured_password_hash().strip(),
+            )
+        admin_auth.update(target_username, new_hash)
+        signer.rotate_secret()
+        client_key = request.client.host if request.client else "unknown"
+        limiter.reset(client_key)
+        request.state.csrf_token = signed_csrf()
+        if request.headers.get("hx-request") == "true":
+            trigger = json.dumps(
+                {
+                    "flash": {"message": "管理员凭据已更新，其他设备会话已失效。"},
+                    "csrfRotate": {"token": request.state.csrf_token},
+                },
+            )
+            response = HTMLResponse(html.escape(target_username), headers={"HX-Trigger": trigger})
+        else:
+            response = RedirectResponse("/", status_code=303)
+        response.set_cookie(
+            SESSION_COOKIE, signer.issue(target_username), httponly=True,
+            secure=secure_cookie(request), samesite="strict", path="/",
+            max_age=settings.session_ttl_seconds,
+        )
         return response
 
     @app.get("/", response_class=HTMLResponse)

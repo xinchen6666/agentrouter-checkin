@@ -634,3 +634,23 @@ test("login.js replays error shake and skips username autofocus when an error is
   h.timers[0]();
   assert.equal(h.classes.has("is-shaking"), false);
 });
+
+test("csrfRotate updates meta token and hidden inputs including defaultValue", () => {
+  const h = appHarness();
+  const meta = new Element(h.document);
+  meta.setAttribute("content", "old-token");
+  const input1 = new Element(h.document);
+  input1.value = "old-token";
+  input1.defaultValue = "old-token";
+  const input2 = new Element(h.document);
+  input2.value = "old-token";
+  input2.defaultValue = "old-token";
+  h.document.selectors.set('meta[name="csrf-token"]', meta);
+  h.document.selectors.set('input[name="csrf_token"]', [input1, input2]);
+  h.document.emit("csrfRotate", {detail: {token: "new-rotated-token"}});
+  assert.equal(meta.getAttribute("content"), "new-rotated-token");
+  assert.equal(input1.value, "new-rotated-token");
+  assert.equal(input1.defaultValue, "new-rotated-token");
+  assert.equal(input2.value, "new-rotated-token");
+  assert.equal(input2.defaultValue, "new-rotated-token");
+});

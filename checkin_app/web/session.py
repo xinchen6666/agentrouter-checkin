@@ -5,13 +5,17 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 
-from checkin_app.infra.secrets import PasswordHasher
+from checkin_app.infra.db import begin_immediate
+from checkin_app.infra.models import AppSettingModel, utcnow
+from checkin_app.infra.secrets import PasswordHasher, SecretBox
 
 SESSION_COOKIE = "checkin_session"
+ADMIN_AUTH_SETTING_KEY = "web:admin_auth"
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,12 @@ class SessionSigner:
 
     def __init__(self, secret: bytes, *, ttl_seconds: int) -> None:
         self._secret, self._ttl = secret, ttl_seconds
+        self._lock = threading.Lock()
+
+    def rotate_secret(self) -> None:
+        """Invalidate all previously issued sessions immediately."""
+        with self._lock:
+            self._secret = secrets.token_bytes(32)
 
     def issue(self, username: str, *, now: int | None = None) -> str:
         if not username or "~" in username or any(ord(ch) < 0x20 for ch in username):
@@ -65,7 +75,9 @@ class SessionSigner:
         return payload + "." + self._sign(payload)
 
     def _sign(self, payload: str) -> str:
-        return hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        with self._lock:
+            secret = self._secret
+        return hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def verify(self, token: str, *, now: int | None = None) -> SessionIdentity | None:
         if not token or len(token) > 512 or token.count(".") != 1:
@@ -92,12 +104,81 @@ class AdminCredentials:
     def __init__(self, username: str, password_hash: str) -> None:
         self._username, self._hash = username, password_hash
         self._hasher = PasswordHasher()
+        self._lock = threading.Lock()
+
+    @property
+    def username(self) -> str:
+        with self._lock:
+            return self._username
+
+    def update(self, username: str, password_hash: str) -> None:
+        with self._lock:
+            self._username = username
+            self._hash = password_hash
+
+    def hash_password(self, password: str) -> str:
+        return self._hasher.hash(password)
 
     def verify(self, username: str, password: str) -> bool:
+        with self._lock:
+            current_user, current_hash = self._username, self._hash
         # Always run Argon2 so a missing username is not distinguishable by timing.
-        candidate = self._hash if hmac.compare_digest(username.encode("utf-8"), self._username.encode("utf-8")) else _DUMMY_HASH
+        candidate = current_hash if hmac.compare_digest(username.encode("utf-8"), current_user.encode("utf-8")) else _DUMMY_HASH
         matched = self._hasher.verify(candidate, password)
-        return matched and candidate is self._hash
+        return matched and candidate is current_hash
+
+
+def _env_fingerprint(username: str, password_hash: str) -> str:
+    return hashlib.sha256(f"{username}\0{password_hash}".encode("utf-8")).hexdigest()
+
+
+class AdminAuthStore:
+    """Encrypted persistence for Web-updated admin credentials.
+
+    Stores the Argon2id hash inside AppSettingModel.secret_cipher so password
+    changes survive restarts while staying invisible to plain SQL inspection.
+    Recording the .env seed fingerprint preserves emergency recovery: if the
+    operator later replaces ADMIN_USERNAME / ADMIN_PASSWORD_HASH in .env, the
+    new .env value automatically takes precedence over stale DB state.
+    """
+
+    def __init__(self, session_factory, box: SecretBox) -> None:
+        self._session_factory = session_factory
+        self._box = box
+
+    def load(self, env_username: str, env_password_hash: str) -> tuple[str, str]:
+        expected_fp = _env_fingerprint(env_username, env_password_hash)
+        with self._session_factory() as session:
+            row = session.get(AppSettingModel, ADMIN_AUTH_SETTING_KEY)
+            if row is None or not isinstance(row.value, dict) or not row.secret_cipher:
+                return env_username, env_password_hash
+            if row.value.get("env_fingerprint") != expected_fp:
+                return env_username, env_password_hash
+            stored_user = row.value.get("username")
+            if not isinstance(stored_user, str) or not stored_user.strip():
+                return env_username, env_password_hash
+            secret = self._box.decrypt(row.secret_cipher)
+            stored_hash = secret.get("password_hash") if isinstance(secret, dict) else None
+            if not isinstance(stored_hash, str) or not stored_hash.strip():
+                return env_username, env_password_hash
+            return stored_user.strip(), stored_hash.strip()
+
+    def save(self, username: str, password_hash: str, env_username: str, env_password_hash: str) -> None:
+        expected_fp = _env_fingerprint(env_username, env_password_hash)
+        with self._session_factory() as session:
+            begin_immediate(session)
+            row = session.get(AppSettingModel, ADMIN_AUTH_SETTING_KEY)
+            if row is None:
+                row = AppSettingModel(key=ADMIN_AUTH_SETTING_KEY)
+            row.value = {
+                "username": username,
+                "env_fingerprint": expected_fp,
+                "updated_at": utcnow().isoformat(),
+            }
+            row.secret_cipher = self._box.encrypt({"password_hash": password_hash})
+            row.updated_at = utcnow()
+            session.add(row)
+            session.commit()
 
 
 # A real Argon2id hash of an unguessable value, so unknown users cost the same work.

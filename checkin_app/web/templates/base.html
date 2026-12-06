@@ -96,16 +96,21 @@
             <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
           </span>
           <span class="admin-meta">
-            <span class="admin-name">{{ admin_username or '管理员' }}</span>
+            <span class="admin-name" id="admin-display-name">{{ admin_username or '管理员' }}</span>
             <span class="admin-role">密文隔离 · 私人控制台</span>
           </span>
           {% if login_enabled %}
-            <form method="post" action="/logout" class="admin-logout">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="icon-btn" aria-label="退出登录" title="退出登录">
-                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+            <div class="admin-actions">
+              <button type="button" class="icon-btn" data-open-password-drawer aria-label="修改管理员密码" title="修改管理员密码">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg>
               </button>
-            </form>
+              <form method="post" action="/logout" class="admin-logout">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="icon-btn" aria-label="退出登录" title="退出登录">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+                </button>
+              </form>
+            </div>
           {% endif %}
         </div>
       </div>
@@ -130,6 +135,62 @@
       <footer class="app-foot">凭据加密保存 · 时间按站点时区解释 · 单实例保守核验调度</footer>
     </div>
   </div>
+  {% if login_enabled %}
+    <div id="admin-password-drawer" class="drawer-host" data-drawer-host data-drawer-static>
+      <section class="drawer-card" role="dialog" aria-modal="true" aria-labelledby="admin-password-heading">
+        <div class="drawer-card-head">
+          <div>
+            <h2 id="admin-password-heading" data-fragment-focus tabindex="-1">修改管理员密码</h2>
+            <p class="drawer-subhead">使用 Argon2id 加密落库；修改成功后其他设备的登录会话会立即失效。</p>
+          </div>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+        <form method="post" action="/admin/password" hx-post="/admin/password"
+              hx-target="#admin-display-name" hx-swap="innerHTML"
+              hx-disabled-elt="find button" data-reset-on-success data-drawer-submit>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="form-grid">
+            <label class="full">
+              管理员账号名（留空保持不变）
+              <input name="new_username" maxlength="64" autocomplete="username" placeholder="当前：{{ admin_username }}">
+            </label>
+            <label class="full">
+              当前密码
+              <div class="input-with-toggle">
+                <input name="current_password" type="password" required maxlength="1024" autocomplete="current-password" placeholder="请输入当前管理员密码">
+                <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+              </div>
+            </label>
+            <label class="full">
+              新密码（至少 8 位）
+              <div class="input-with-toggle">
+                <input name="new_password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password" placeholder="建议使用字母、数字与符号组合">
+                <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+              </div>
+            </label>
+            <label class="full">
+              确认新密码
+              <div class="input-with-toggle">
+                <input name="confirm_password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password" placeholder="再次输入新密码">
+                <button class="toggle-visibility" type="button" data-toggle-visibility aria-pressed="false">显示</button>
+              </div>
+            </label>
+          </div>
+          <p class="muted">密码永不明文保存或回显；如日后遗忘，可在服务器 .env 中替换 ADMIN_PASSWORD_HASH 并重启容器恢复。</p>
+          <div class="form-actions">
+            <button class="btn btn-primary btn-with-spinner" type="submit">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-label">保存新密码</span>
+            </button>
+            <button type="button" class="btn btn-ghost" data-close-drawer>取消</button>
+            <span class="htmx-indicator sr-only" role="status">正在更新管理员凭据…</span>
+          </div>
+        </form>
+      </section>
+    </div>
+  {% endif %}
   {% endblock %}
 
   <dialog id="action-confirmation" class="confirm-dialog"

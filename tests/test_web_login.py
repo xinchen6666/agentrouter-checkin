@@ -18,7 +18,7 @@ from checkin_app.infra.db import create_db_engine, init_db
 from checkin_app.infra.secrets import PasswordHasher, SecretBox
 from checkin_app.web import WebSettings, create_app
 from checkin_app.web.runtime import WebServices
-from checkin_app.web.session import SESSION_COOKIE, AdminCredentials, LoginRateLimiter, SessionSigner
+from checkin_app.web.session import SESSION_COOKIE, AdminAuthStore, AdminCredentials, LoginRateLimiter, SessionSigner
 
 TOKEN = "private-login-proxy-token"
 PASSWORD = "correct-horse-battery-staple"
@@ -34,13 +34,14 @@ def login(tmp_path):
     accounts = AccountService(factory, box)
     checkins = CheckinService(factory, CheckinRunner(factory, box, run_checkin_fn=provider, site_interval=(0, 0)))
     services = WebServices(accounts, checkins, SiteService(factory, box), BotAdminGate(factory),
-                           NotificationService(factory, box))
+                           NotificationService(factory, box), AdminAuthStore(factory, box))
     settings = WebSettings(_env_file=None, admin_token=TOKEN, admin_username=USERNAME,
                            admin_password_hash=PasswordHasher().hash(PASSWORD),
                            db_url=f"sqlite:///{tmp_path}/login.db", secret_key_path=tmp_path / "login.key",
                            instance_lock_path=tmp_path / ".web.lock", background_tasks_enabled=False)
     with TestClient(create_app(settings, services=services)) as client:
-        yield SimpleNamespace(client=client, settings=settings, services=services, provider=provider)
+        yield SimpleNamespace(client=client, settings=settings, services=services, provider=provider,
+                              engine=engine, factory=factory, box=box, tmp_path=tmp_path)
         provider.assert_not_called()
     engine.dispose()
 
@@ -236,3 +237,114 @@ def test_rate_limiter_bounds_memory_and_forgets_old_attempts():
     limiter.record("b", now=0)
     limiter.record("c", now=0)
     assert len(limiter._seen) <= 2, "the limiter must not grow without bound"
+
+
+def test_admin_password_change_validates_rotates_sessions_and_persists_across_restarts(login):
+    import json
+
+    login.client.get("/login")
+    assert sign_in(login.client).status_code == 303
+    first_session = login.client.cookies[SESSION_COOKIE]
+    page = login.client.get("/accounts")
+    assert page.status_code == 200 and 'data-open-password-drawer' in page.text
+    old_csrf = csrf(login.client)
+
+    # Validation failures never change credentials.
+    wrong_cur = login.client.post(
+        "/admin/password",
+        data={"current_password": "wrong-password", "new_password": "new-strong-password-1",
+              "confirm_password": "new-strong-password-1", "csrf_token": old_csrf},
+        headers={"HX-Request": "true"},
+    )
+    assert wrong_cur.status_code == 422 and "当前密码不正确" in wrong_cur.text
+
+    too_short = login.client.post(
+        "/admin/password",
+        data={"current_password": PASSWORD, "new_password": "short",
+              "confirm_password": "short", "csrf_token": old_csrf},
+        headers={"HX-Request": "true"},
+    )
+    assert too_short.status_code == 422 and "至少为 8 位" in too_short.text
+
+    mismatch = login.client.post(
+        "/admin/password",
+        data={"current_password": PASSWORD, "new_password": "new-strong-password-1",
+              "confirm_password": "different-password-2", "csrf_token": old_csrf},
+        headers={"HX-Request": "true"},
+    )
+    assert mismatch.status_code == 422 and "不一致" in mismatch.text
+
+    # Valid update changes username + password, rotates CSRF & session signing key.
+    new_user = "chief_admin"
+    new_pass = "super-fresh-passphrase-2026!"
+    updated = login.client.post(
+        "/admin/password",
+        data={"current_password": PASSWORD, "new_username": new_user,
+              "new_password": new_pass, "confirm_password": new_pass, "csrf_token": old_csrf},
+        headers={"HX-Request": "true"},
+    )
+    assert updated.status_code == 200
+    assert updated.text == new_user
+    assert new_pass not in updated.text and PASSWORD not in updated.text
+    triggers = json.loads(updated.headers["hx-trigger"])
+    assert "管理员凭据已更新" in triggers["flash"]["message"]
+    rotated_csrf = triggers["csrfRotate"]["token"]
+    assert rotated_csrf != old_csrf and csrf(login.client) == rotated_csrf
+    # Current client stays logged in with a fresh session cookie.
+    assert login.client.cookies[SESSION_COOKIE] != first_session
+    assert login.client.get("/accounts").status_code == 200
+
+    # Any other client holding the old session cookie is immediately invalidated.
+    other = TestClient(login.client.app)
+    other.cookies.set(SESSION_COOKIE, first_session)
+    assert other.get("/accounts", follow_redirects=False).status_code == 303
+
+    # Old password fails; new username + new password succeeds.
+    other.cookies.clear()
+    other.get("/login")
+    assert sign_in(other, username=USERNAME, password=PASSWORD).status_code == 401
+    assert sign_in(other, username=new_user, password=new_pass).status_code == 303
+
+    # Simulated restart with the SAME .env hash retains the Web-updated credentials.
+    with TestClient(create_app(login.settings, services=login.services)) as restarted:
+        restarted.get("/login")
+        assert sign_in(restarted, username=USERNAME, password=PASSWORD).status_code == 401
+        assert sign_in(restarted, username=new_user, password=new_pass).status_code == 303
+        assert new_user in restarted.get("/accounts").text
+
+    # Emergency recovery: changing ADMIN_PASSWORD_HASH in .env takes precedence again.
+    recovery_pass = "emergency-recovery-pass-999"
+    recovery_settings = WebSettings(
+        _env_file=None, admin_token=TOKEN, admin_username="recovery_admin",
+        admin_password_hash=PasswordHasher().hash(recovery_pass),
+        db_url=login.settings.db_url, secret_key_path=login.settings.secret_key_path,
+        instance_lock_path=login.settings.instance_lock_path, background_tasks_enabled=False,
+    )
+    with TestClient(create_app(recovery_settings, services=login.services)) as recovered:
+        recovered.get("/login")
+        assert sign_in(recovered, username=new_user, password=new_pass).status_code == 401
+        assert sign_in(recovered, username="recovery_admin", password=recovery_pass).status_code == 303
+
+
+def test_admin_password_route_is_hidden_when_login_is_disabled(tmp_path):
+    engine = init_db(create_db_engine(tmp_path / "nologin2.db"))
+    factory = lambda: Session(engine, expire_on_commit=False)
+    box = SecretBox(tmp_path / "nologin2.key")
+    provider = AsyncMock(side_effect=AssertionError("never"))
+    services = WebServices(
+        AccountService(factory, box),
+        CheckinService(factory, CheckinRunner(factory, box, run_checkin_fn=provider, site_interval=(0, 0))),
+        SiteService(factory, box), BotAdminGate(factory),
+        NotificationService(factory, box), AdminAuthStore(factory, box),
+    )
+    settings = WebSettings(_env_file=None, admin_token=TOKEN, db_url=f"sqlite:///{tmp_path}/nologin2.db",
+                           secret_key_path=tmp_path / "nologin2.key", instance_lock_path=tmp_path / ".lock",
+                           background_tasks_enabled=False)
+    with TestClient(create_app(settings, services=services)) as client:
+        page = client.get("/accounts", headers={"X-Admin-Token": TOKEN})
+        assert page.status_code == 200 and "data-open-password-drawer" not in page.text
+        resp = client.post("/admin/password", headers={"X-Admin-Token": TOKEN},
+                           data={"current_password": "x", "new_password": "longpassword",
+                                 "confirm_password": "longpassword", "csrf_token": csrf(client)})
+        assert resp.status_code == 404
+    engine.dispose()

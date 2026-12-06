@@ -25,6 +25,7 @@ from checkin_app.infra.db import create_db_engine, init_db
 from checkin_app.infra.models import AppSettingModel, NotifyChannelModel, utcnow
 from checkin_app.infra.secrets import SecretBox
 from checkin_app.notify.dispatcher import NotificationDispatcher
+from checkin_app.web.session import AdminAuthStore
 from checkin_app.web.settings import WebSettings
 
 _LOG = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ class WebServices:
     site_service: Any
     admin_gate: Any
     notification_service: Any = None
+    admin_auth_store: Any = None
 
 
 @dataclass
@@ -224,8 +226,9 @@ def build_runtime(settings: WebSettings) -> ApplicationRuntime:
                                            proxy=settings.telegram_proxy_url.get_secret_value() if settings.telegram_proxy_url else None))
         dispatcher = NotificationDispatcher(factory, box, events)
         notifications = NotificationService(factory, box, dispatcher)
+        auth_store = AdminAuthStore(factory, box)
         return ApplicationRuntime(
-            WebServices(accounts, checkins, sites, gate, notifications), engine,
+            WebServices(accounts, checkins, sites, gate, notifications, auth_store), engine,
             CheckinScheduler(factory, runner), dispatcher, bots, router,
         )
     except Exception:

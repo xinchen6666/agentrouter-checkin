@@ -4,6 +4,13 @@ All notable changes to **agentrouter-checkin** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **In-Console Admin Password & Username Update**: When console login is enabled, administrators can now update their password (and optionally username) directly from the sidebar's `#admin-password-drawer` (`POST /admin/password`). Verifies the current password with Argon2id, encrypts the new Argon2id hash into `app_settings["web:admin_auth"]` via `SecretBox` (surviving restarts while preserving `.env` emergency-recovery override), immediately invalidates all other device sessions, and rotates CSRF seamlessly.
+
+### Fixed
+- **Drawer Padding & Card Wrapping**: Unified `.drawer-card` / `.drawer-card.panel` inner padding (`24px` desktop, `16px` mobile) with full-bleed sticky `.drawer-card-head` so add/edit/history drawers never crowd viewport edges; enabled text wrapping on `.auth-tab` and `.platform-card` buttons so credential-mode subtitles never overlap adjacent cards.
+- **Static Drawer Re-open Bug**: Marked pre-rendered drawers (`#add-account-drawer`, `#add-site-drawer`, `#add-channel-drawer`, `#admin-password-drawer`) with `data-drawer-static` so closing them no longer clears their DOM children.
+
 ## [0.2.0] - 2026-12-06
 
 ### Highlights

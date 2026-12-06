@@ -13,6 +13,17 @@ document.addEventListener("htmx:configRequest", function (event) {
   if (token) event.detail.headers["X-CSRF-Token"] = token.content;
 });
 
+document.addEventListener("csrfRotate", function (event) {
+  const next = event && event.detail && (event.detail.token || event.detail.value);
+  if (typeof next !== "string" || !next) return;
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta) meta.setAttribute("content", next);
+  for (const input of document.querySelectorAll('input[name="csrf_token"]')) {
+    input.value = next;
+    input.defaultValue = next;
+  }
+});
+
 document.addEventListener("htmx:beforeSwap", function (event) {
   const detail = event.detail;
   // An expired session answers partial requests with HX-Redirect: the server
@@ -331,7 +342,7 @@ function closeDrawerHost(host, restoreFocus = true, immediate = false) {
     drawerCloseTimers.delete(host);
     host.classList.remove("is-closing", "is-open");
     deactivateOverlay(host, restoreFocus);
-    host.replaceChildren();
+    if (!host.hasAttribute("data-drawer-static")) host.replaceChildren();
   };
   if (!immediate && host.children.length && !prefersReducedMotion()) {
     host.classList.add("is-closing");
@@ -686,19 +697,42 @@ document.addEventListener("click", function (event) {
 
   const openAddAccount = target.closest("[data-open-add-account]");
   if (openAddAccount) {
-    openDrawerHost(document.getElementById("add-account-drawer"));
+    const host = document.getElementById("add-account-drawer");
+    if (host) {
+      drawerTriggers.set(host.id, openAddAccount);
+      openDrawerHost(host);
+    }
     return;
   }
 
   const openAddSite = target.closest("[data-open-add-site]");
   if (openAddSite) {
-    openDrawerHost(document.getElementById("add-site-drawer"));
+    const host = document.getElementById("add-site-drawer");
+    if (host) {
+      drawerTriggers.set(host.id, openAddSite);
+      openDrawerHost(host);
+    }
     return;
   }
 
   const openAddChannel = target.closest("[data-open-add-channel]");
   if (openAddChannel) {
-    openDrawerHost(document.getElementById("add-channel-drawer"));
+    const host = document.getElementById("add-channel-drawer");
+    if (host) {
+      drawerTriggers.set(host.id, openAddChannel);
+      openDrawerHost(host);
+    }
+    return;
+  }
+
+  const openPasswordDrawer = target.closest("[data-open-password-drawer]");
+  if (openPasswordDrawer) {
+    setSidebarOpen(false);
+    const host = document.getElementById("admin-password-drawer");
+    if (host) {
+      drawerTriggers.set(host.id, openPasswordDrawer);
+      openDrawerHost(host);
+    }
     return;
   }
 
