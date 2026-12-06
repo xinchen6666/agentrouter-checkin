@@ -347,16 +347,17 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
             del response.headers["set-cookie"]
         response.headers.update({
             "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
+            "Referrer-Policy": "same-origin",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         })
         merge_vary(response.headers, "HX-Request", "Cookie")
         return response
 
     def render(request: Request, name: str, *, status_code: int = 200, headers: dict | None = None, **context):
+        is_authed = bool(getattr(request.state, "identity", None))
         return templates.TemplateResponse(request=request, name=name, context={
             "csrf_token": request.state.csrf_token, "active": request.url.path,
-            "admin_username": admin_auth.username if admin_auth else None,
+            "admin_username": admin_auth.username if (admin_auth and is_authed) else None,
             "login_enabled": login_enabled, "login_page": name == "login.html", **context,
         }, status_code=status_code, headers=headers)
 
@@ -367,12 +368,17 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return result
 
     async def csrf(request: Request) -> None:
-        if request.headers.get("sec-fetch-site") == "cross-site":
+        sec_fetch_site = request.headers.get("sec-fetch-site")
+        if sec_fetch_site == "cross-site":
             raise WebError(403, "请求来源无效，请刷新页面后重试。")
         origin = request.headers.get("origin")
         expected = settings.public_base_url or f"{request.url.scheme}://{request.url.netloc}"
-        if origin is not None and (_origin(origin) is None or _origin(origin) != _origin(expected)):
-            raise WebError(403, "请求来源无效，请刷新页面后重试。")
+        # Some browsers/extensions send Origin: null on native same-origin form POSTs
+        # (for example after a cached no-referrer response); accept null only when
+        # Sec-Fetch-Site explicitly confirms same-origin, still requiring valid CSRF.
+        if origin is not None and not (origin == "null" and sec_fetch_site == "same-origin"):
+            if _origin(origin) is None or _origin(origin) != _origin(expected):
+                raise WebError(403, "请求来源无效，请刷新页面后重试。")
         cookie = request.cookies.get(_CSRF_COOKIE, "")
         submitted = request.headers.get("x-csrf-token")
         if submitted is None:
@@ -383,6 +389,8 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     @app.exception_handler(WebError)
     async def web_error(request: Request, exc: WebError):
         fragment = request.headers.get("hx-request") == "true"
+        if not fragment and login_enabled and request.url.path == "/login":
+            return render(request, "login.html", status_code=exc.status, next_path="/", login_error=exc.message)
         return render(request, "_error.html" if fragment else "error.html", status_code=exc.status,
                       headers={"HX-Retarget": "#flash", "HX-Reswap": "innerHTML"}, message=exc.message)
 

@@ -348,3 +348,30 @@ def test_admin_password_route_is_hidden_when_login_is_disabled(tmp_path):
                                  "confirm_password": "longpassword", "csrf_token": csrf(client)})
         assert resp.status_code == 404
     engine.dispose()
+
+
+def test_login_form_post_handles_same_origin_null_origin_and_hides_sidebar_on_csrf_error(login):
+    page = login.client.get("/login")
+    assert page.headers["referrer-policy"] == "same-origin"
+    token = csrf(login.client)
+
+    # Origin: null without Sec-Fetch-Site: same-origin stays rejected and renders login.html (never sidebar/username).
+    blocked = login.client.post(
+        "/login",
+        data={"username": USERNAME, "password": PASSWORD, "next": "/", "csrf_token": token},
+        headers={"Origin": "null"},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
+    assert "请求来源无效" in blocked.text
+    assert "管理员登录" in blocked.text
+    assert "sidebar-nav" not in blocked.text and USERNAME not in blocked.text
+
+    # Origin: null with Sec-Fetch-Site: same-origin + valid signed CSRF succeeds.
+    allowed = login.client.post(
+        "/login",
+        data={"username": USERNAME, "password": PASSWORD, "next": "/accounts", "csrf_token": token},
+        headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        follow_redirects=False,
+    )
+    assert allowed.status_code == 303 and allowed.headers["location"] == "/accounts"
