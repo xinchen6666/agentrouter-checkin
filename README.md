@@ -12,9 +12,34 @@
 [![Docker](https://img.shields.io/badge/Docker-Compose_v2-2496ED?logo=docker&logoColor=white)](compose.yaml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
-[**5 分钟快速部署**](#-5-分钟快速部署docker-compose) · [**账号与代理接入**](#-账号接入指南) · [**飞书 / TG 机器人**](#-飞书与-telegram-双向控制) · [**生产部署手册**](docs/DEPLOYMENT.md) · [**技术架构**](docs/ARCHITECTURE.md) · [**安全边界**](SECURITY.md)
+[**界面预览**](#-界面预览) · [**5 分钟快速部署**](#-5-分钟快速部署docker-compose) · [**账号与代理接入**](#-账号接入指南) · [**飞书 / TG 机器人**](#-飞书与-telegram-双向控制) · [**生产部署手册**](docs/DEPLOYMENT.md) · [**技术架构**](docs/ARCHITECTURE.md) · [**安全边界**](SECURITY.md)
 
 </div>
+
+---
+
+## 🖥 界面预览
+
+管理台采用左侧固定导航 + 右侧工作区的仪表台布局，深色为主视觉，浅色同等精致；窄屏自动切换为顶栏与侧滑抽屉。
+
+| 运行概览（非对称 Bento） | 账号管理 |
+| :---: | :---: |
+| ![运行概览](docs/screenshots/dashboard.png) | ![账号管理](docs/screenshots/accounts.png) |
+| **站点配置** | **通知设置** |
+| ![站点配置](docs/screenshots/sites.png) | ![通知设置](docs/screenshots/notifications.png) |
+| **Bot 绑定** | **管理员登录** |
+| ![Bot 绑定](docs/screenshots/binding.png) | ![管理员登录](docs/screenshots/login-dark.png) |
+
+<details>
+<summary>浅色模式与移动端</summary>
+
+| 浅色（日间瓷雾） | 移动端 | 登录页（移动端） |
+| :---: | :---: | :---: |
+| ![浅色模式](docs/screenshots/dashboard-light.png) | ![移动端](docs/screenshots/mobile-accounts.png) | ![移动端登录](docs/screenshots/login-mobile.png) |
+
+</details>
+
+> 截图使用隔离的演示数据，不含真实账号、凭据或服务器信息。
 
 ---
 
@@ -37,7 +62,8 @@
 | **事务级防竞争与崩溃恢复** | `BEGIN IMMEDIATE` + `credential_version` / `claim_token` 保护凭据与租约；提交中断按待核验 + 人工暂停收敛，未完成批次不自动续跑。 |
 | **非阻塞批次与清晰统计** | 先受理、后进度；不同站点并发，同站点随机间隔，全局最多 3 个 Runner。时间展示带站点 IANA 时区与 UTC 偏移；今日状态按账户去重，尝试次数与确认奖励单独统计。 |
 | **可配置通知 + 中文 Bot** | Web 管理飞书文本/卡片与 Telegram 通知（默认 `always`，既有策略保留）、单次测试和显式清空。Bot 支持自然中文、立即受理/最终汇总、持久消息去重及 Web 明确批准的免手填 ID 绑定。 |
-| **可访问的本地前端** | 浅色 / 深色 / 跟随系统三种显示模式（无闪烁、可跨标签页同步）、减少动效适配、键盘跳转链接、页面内危险操作确认框（取消与 Esc 绝不发送请求）。后台轮询只刷新数据：不覆盖用户已勾选的授权、不重置已展开的进度列表、不打断正在阅读的提示；标签页隐藏时自动暂停轮询。 |
+| **可访问的本地前端** | 左侧导航 + 通透工作区的仪表台布局，深色 / 浅色 / 跟随系统三态（无闪烁、跨标签页同步），窄屏切换为顶栏与侧滑抽屉。减少动效适配、键盘跳转链接、页面内危险操作确认框（取消与 Esc 绝不发送请求）。后台轮询只刷新数据：不覆盖用户已勾选的授权、不重置已展开的进度列表、不打断正在阅读的提示；标签页隐藏时自动暂停轮询。全部图标、样式与动效本地托管，无 CDN、无内联脚本或样式。 |
+| **可选管理员登录页** | 配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后启用专属登录页：Argon2id 校验、签名且带有效期的 `HttpOnly` 会话 Cookie、登录后轮换 CSRF、失败限速与统一模糊提示。反代 `X-Admin-Token` 通道保持不变，可与登录页并存。 |
 
 ---
 
@@ -172,19 +198,35 @@ sudo nginx -t && sudo systemctl reload nginx
 
 浏览器打开 `https://checkin.example.com`，输入刚刚设置的 Basic 账号密码即可进入管理台。
 
+### 第 4 步（可选）：启用管理员登录页
+
+若不想依赖反代 Basic 登录，可在 `.env` 中同时配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`，管理台会提供专属登录页：
+
+```bash
+# 本地生成 Argon2id 哈希；不要把明文密码或哈希提交进版本库
+python3 -c "from argon2 import PasswordHasher; print(PasswordHasher().hash('你的强密码'))"
+```
+
+```dotenv
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD_HASH=$argon2id$v=19$m=65536,t=3,p=4$...
+```
+
+登录成功签发签名、带有效期的 `HttpOnly` 会话 Cookie 并轮换 CSRF；连续失败按来源限速，错误提示统一模糊。`X-Admin-Token` 通道继续有效，两者可并存；两项留空则行为与此前完全一致。详见 [部署手册 3.2](docs/DEPLOYMENT.md)。
+
 ---
 
 ## 🔐 账号接入指南
 
 ### 1. AgentRouter（邮箱 + 密码）
-1. 进入管理台 **账号** 页面 → 展开 **添加账号**。
+1. 进入管理台 **账号管理** 页面 → 点击右上角 **添加账号**（在滑出抽屉中填写）。
 2. 站点选择 `AgentRouter`，认证方式选择 **密码**，填写注册邮箱与登录密码。
 3. 在 **定时签到** 中选择每天几点几分（默认 `01:00`，按站点时区 `Asia/Shanghai`），设置随机延迟上限（默认 `30` 分钟，设为 `0` 可关闭），点击 **加密保存账号**。账号列表显示“每天 01:00”和“下次预计”；点击 **修改时间** 可直接调整。复杂计划可切换 **高级 Cron**，已有表达式与秒数保持兼容。避峰和同站排队可能顺延，以实际下次计划为准。
 
 ### 2. AnyRouter（LinuxDO 授权后导入本站 Session）
 1. 在你自己的浏览器打开 `https://anyrouter.top`，点击使用 **LinuxDO** 完成登录授权。
 2. 按 `F12` 打开开发者工具 → **Network（网络）**，刷新页面，选中发往 `anyrouter.top` 的请求复制 `Cookie` 值或 **Copy as cURL**；也可用浏览器 Cookie 导出器导出本站 JSON。
-3. 回管理台 **账号** 页面 → 站点选 `AnyRouter` → 推荐认证自动为 **Session Cookie** → 粘贴 Cookie / cURL / Cookie JSON。JSON 支持数组、`cookies` 包装对象与字符串键值映射；保留 domain/path/secure/hostOnly/到期属性，拒绝第三方和歧义重复数据。cURL 可提取 Cookie 与 `new-api-user`；**纯数据解析，绝不执行命令、脚本或导入 localStorage**。
+3. 回管理台 **账号管理** 页面 → 站点选 `AnyRouter` → 推荐认证自动为 **Session Cookie** → 粘贴 Cookie / cURL / Cookie JSON。JSON 支持数组、`cookies` 包装对象与字符串键值映射；保留 domain/path/secure/hostOnly/到期属性，拒绝第三方和歧义重复数据。cURL 可提取 Cookie 与 `new-api-user`；**纯数据解析，绝不执行命令、脚本或导入 localStorage**。
 
 > [!WARNING]
 > 请务必复制发往 **`anyrouter.top` 本站** 的请求 Cookie，**切勿粘贴 `linux.do` 或 `github.com` 域名的第三方登录 Cookie**。当上游 Session 过期返回 `401/403` 时，账号会自动转入 `人工暂停（manual_hold）` 并推送告警，在网页更新凭据后点击 **解除人工暂停** 即可恢复。
@@ -192,12 +234,13 @@ sudo nginx -t && sudo systemctl reload nginx
 ### 3. 代理与内置站点运行设置
 - **优先级**：`账号独立代理 (proxy_override)` ＞ `站点默认代理 (proxy_url)` ＞ `服务器直连`。
 - **支持协议**：`http://`、`https://`、`socks5://`、`socks5h://`（含用户名密码的完整 URL 由 `SecretBox` 密文存储，界面仅显示无密码主机名）。
-- **站点级调整**：进入 **站点** 页面，点击 `agentrouter` 或 `anyrouter` 行右侧的 **“配置代理 / 退出 / 启停”**，即可在不改动内置受信域名的前提下统一配置站点代理、切换 `GET / POST` 退出方法或停用整站。
-- **自定义站点**：行内可编辑实际已保存的主备域、时区、协议与退出方法；未展示的高级协议字段保持原值，代理始终只写。内置站点不能改主备域或删除；自定义站点有关联账号、历史记录或活跃任务时拒绝删除，保留历史归日与核验证据，需要停用时使用启停控制。
+- **站点级调整**：进入 **站点配置** 页面，在站点卡片的 **运行设置** 中即可在不改动内置受信域名的前提下统一配置站点代理、切换 `GET / POST` 退出方法或停用整站。
+- **自定义站点**：点击右上角 **添加自定义站点**（抽屉表单），或用卡片上的 **编辑自定义站点** 修改已保存的主备域、时区、协议与退出方法；未展示的高级协议字段保持原值，代理始终只写。内置站点不能改主备域或删除；自定义站点有关联账号、历史记录或活跃任务时拒绝删除，保留历史归日与核验证据，需要停用时使用启停控制。
 - **活跃目标保护**：排队/执行中的批次目标不能删除或更换凭据、auth、站点关联/地址、协议与代理；须等任务完成或完成中断恢复。普通账号/站点暂停仍可阻止尚未开始的请求，不会撤回已提交动作。
 
 ### 4. 手动任务与历史核查
 - 单账号与批量签到均先持久受理并返回进度；请求 ID 去重，响应不明时先查询已有任务，不连续新建提交。暂停、停站、人工暂停、已在运行和已签到分别显示真实结果，不把跳过当成功。
+- 账号行只直接露出 **签到** 与历史 / 编辑图标；**暂停 / 恢复**、**解除人工暂停**、**删除** 收纳在 **更多操作** 菜单中。
 - 账号历史提供只读状态筛选及分页（每页最多 100 条），保留逐次核验证据和请求 Trace；账号列表仅返回最新运行摘要。概览提供最多 8 个异常账号的历史/编辑入口。
 
 ---
@@ -242,6 +285,9 @@ sudo nginx -t && sudo systemctl reload nginx
 | 变量名 | 必填 | 默认值 | 用途说明 |
 | :--- | :---: | :--- | :--- |
 | `ADMIN_TOKEN` | **是** | — | ≥32 位高熵随机令牌，须与 Nginx 注入的 `X-Admin-Token` 完全一致 |
+| `ADMIN_USERNAME` | 否 | 空 | 管理员登录账号；与 `ADMIN_PASSWORD_HASH` 同时配置才启用登录页 |
+| `ADMIN_PASSWORD_HASH` | 否 | 空 | 管理员密码的 Argon2id 哈希（本地生成，勿提交明文或哈希入库） |
+| `SESSION_TTL_SECONDS` | 否 | `43200` | 登录会话有效期（秒），范围 `300`–`604800` |
 | `PUBLIC_BASE_URL` | **是** | — | 外部访问纯 HTTPS Origin（如 `https://checkin.example.com`），用于严格 Origin/CSRF 校验 |
 | `DB_URL` | 否 | `sqlite:////app/data/checkin.db` | SQLite WAL 数据库连接串 |
 | `SECRET_KEY_PATH` | 否 | `/app/.secrets/credential.key` | Fernet 主密钥文件路径（权限必须为 `0600`，**务必与数据库分开异地备份**） |
@@ -286,10 +332,11 @@ sudo nginx -t && sudo systemctl reload nginx
   ```
 
 ### 📚 文档导航
-- **[生产部署与上线验收指南 (`docs/DEPLOYMENT.md`)](docs/DEPLOYMENT.md)**：Nginx 双层鉴权、探针诊断、备份恢复、版本迁移与 7 天验收核对表
+- **[生产部署与上线验收指南 (`docs/DEPLOYMENT.md`)](docs/DEPLOYMENT.md)**：Nginx 双层鉴权、可选管理员登录页、探针诊断、备份恢复、版本迁移与 7 天验收核对表
 - **[技术架构说明 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：分层职责、五态签到状态机、`F01–F07` 并发与崩溃恢复机制解析
 - **[飞书与 Telegram 机器人配置教程](docs/BOT_SETUP.md)**：当前部署的通知推送、聊天指令、发现码绑定、群聊与常见问题
 - **[数据库保守维护指南](docs/MAINTENANCE.md)**：只读预览、经备份确认的有界 Trace/临时记录清理、永久去重账本保留及 WAL/PASSIVE 边界
+- **[界面截图 (`docs/screenshots/`)](docs/screenshots/)**：概览、账号、站点、通知、绑定、登录页与移动端预览
 - **[版本发布说明 (`docs/RELEASE_NOTES.md`)](docs/RELEASE_NOTES.md)** & **[变更日志 (`CHANGELOG.md`)](CHANGELOG.md)**
 - **[安全策略与威胁边界 (`SECURITY.md`)](SECURITY.md)**
 

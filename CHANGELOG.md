@@ -5,6 +5,7 @@ All notable changes to **agentrouter-checkin** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- Fix horizontal overflow on 320px viewports (grid children could not shrink and empty drawer hosts still occupied layout), keep the add-account form reachable without JavaScript, return focus to the visible menu trigger after cancelling a confirmation from an overflow menu, repair the login password reveal control, keep long reward amounts inside their card, and stop the site runtime modal from stretching its card.
 - Keep drawer and runtime-modal keyboard focus inside the active overlay, restore replaced triggers after HTMX saves, initialize direct editor URLs, and close empty out-of-band drawers without leaving the page locked. Failed saves retain unsaved input, and no-JavaScript forms remain usable.
 - Keep dashboard explanations and long reward amounts inside narrow viewports, preserve visible accordion focus rings, honor reduced motion when scrolling to add forms, and complete notification tabs with arrow/Home/End keyboard navigation.
 - Keep a user's in-progress choices inside polled regions: a ticked "grant administrator" box and an expanded batch progress list survive background refreshes, and a tick is never inherited by a different identity that arrives later. Background refresh failures mark their own region as stale instead of overwriting the message the user is reading, and recurring polls pause while the tab is hidden.
@@ -25,6 +26,8 @@ All notable changes to **agentrouter-checkin** are documented in this file.
 - Accept strict natural Chinese Bot commands and existing slash aliases; send immediate acceptance and later batch summaries without blocking status queries. Durable message deduplication, permission rechecks and Web-approved ID-free discovery invitations preserve the silent allowlist boundary.
 
 ### Added
+- Redesign the console as a fixed-sidebar dashboard with obsidian dark and porcelain light themes: asymmetric bento overview, card galleries for sites/notification channels/bindings, drawers for add and edit forms, and an overflow menu for secondary account actions. Add a dedicated administrator login page with a locally drawn route-pulse graphic.
+- Optional console login via `ADMIN_USERNAME` / `ADMIN_PASSWORD_HASH`: Argon2id verification, signed expiring `HttpOnly` session cookie, CSRF rotation, rate limiting and a single vague failure message. The reverse-proxy `X-Admin-Token` channel is unchanged, so existing deployments keep working.
 - Refresh the console with local SVG icons, layered light/dark surfaces, icon theme controls, floating feedback, clearer metrics and account actions, drawer editors/history, runtime modals, notification platform cards, and reduced-motion-aware loading/progress transitions.
 - System/light/dark display modes with early CSP-compatible theme initialization, reduced-motion support, skip navigation and app-owned keyboard-accessible confirmation dialogs; scope topbar navigation styles so history pagination keeps its own layout.
 - Upgrade the bundled, integrity-checked HTMX to 2.0.11; add a local favicon, shared form-token macros, semantic table captions/headers, offline frontend/resource regressions and opt-in Chromium checks with intercepted writes, without a frontend build toolchain.
