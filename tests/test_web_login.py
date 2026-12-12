@@ -212,6 +212,14 @@ def test_session_token_is_tamper_evident_and_expires():
     assert signer.verify("not-a-token", now=1_100) is None
 
 
+@pytest.mark.parametrize('name', ['admin.name', '管理.员', '管理' * 32])
+def test_console_session_handles_dots_and_unicode_names(name):
+    signer = SessionSigner(b'0' * 32, ttl_seconds=600)
+    token = signer.issue(name, now=1000)
+    assert token.isascii() and signer.verify(token, now=1100).username == name
+    assert signer.verify(token + '非', now=1100) is None
+
+
 def test_session_subject_cannot_contain_the_field_separator():
     signer = SessionSigner(b"0" * 32, ttl_seconds=600)
     with pytest.raises(ValueError):
@@ -275,7 +283,8 @@ def test_admin_password_change_validates_rotates_sessions_and_persists_across_re
     assert mismatch.status_code == 422 and "不一致" in mismatch.text
 
     # Valid update changes username + password, rotates CSRF & session signing key.
-    new_user = "chief_admin"
+    # A valid display name must also survive cookie serialization and restart.
+    new_user = "值班.管理员"
     new_pass = "super-fresh-passphrase-2026!"
     updated = login.client.post(
         "/admin/password",

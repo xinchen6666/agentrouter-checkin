@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import secrets
@@ -70,8 +72,10 @@ class SessionSigner:
             raise ValueError("Invalid session subject")
         moment = int(time.time()) if now is None else now
         nonce = secrets.token_urlsafe(16)
-        # Cookie-safe field separator: base64url alphabet excludes "." and "~".
-        payload = f"{username}~{moment}~{moment + self._ttl}~{nonce}"
+        # Encode the subject too: literal dots conflict with the signature
+        # separator, and raw Unicode cannot be written to an HTTP cookie.
+        subject = base64.urlsafe_b64encode(username.encode('utf-8')).decode('ascii')
+        payload = f"{subject}~{moment}~{moment + self._ttl}~{nonce}"
         return payload + "." + self._sign(payload)
 
     def _sign(self, payload: str) -> str:
@@ -80,22 +84,24 @@ class SessionSigner:
         return hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def verify(self, token: str, *, now: int | None = None) -> SessionIdentity | None:
-        if not token or len(token) > 512 or token.count(".") != 1:
+        # Allow 256 UTF-8 code points from the login form, plus signature and timestamps.
+        if not token or len(token) > 1536 or not token.isascii() or token.count(".") != 1:
             return None
         payload, signature = token.rsplit(".", 1)
         if not hmac.compare_digest(signature, self._sign(payload)):
             return None
         parts = payload.split("~")
-        if len(parts) != 4 or not parts[0] or "~" in parts[0]:
+        if len(parts) != 4 or not parts[0]:
             return None
         try:
+            username = base64.b64decode(parts[0], altchars=b'-_', validate=True).decode('utf-8')
             issued_at, expires_at = int(parts[1]), int(parts[2])
-        except ValueError:
+        except (ValueError, binascii.Error):
             return None
         moment = int(time.time()) if now is None else now
         if expires_at <= moment or issued_at > moment + 60:
             return None
-        return SessionIdentity(username=parts[0], issued_at=issued_at, expires_at=expires_at)
+        return SessionIdentity(username=username, issued_at=issued_at, expires_at=expires_at)
 
 
 class AdminCredentials:
