@@ -21,6 +21,23 @@
         <option value="on_change" {% if channel and channel.strategy == 'on_change' %}selected{% endif %}>状态变化或需要关注</option>
       </select>
     </label>
+    <fieldset class="full digest-options">
+      <legend>每日汇总</legend>
+      {% set mode = channel.daily_mode|default('off') if channel else 'off' %}
+      <div class="form-grid">
+        <label>发送方式
+          <select name="daily_mode">
+            {% for key, label in [('off', '关闭（默认）'), ('extra', '单条通知 + 日报'), ('only', '仅发日报')] %}
+              <option value="{{ key }}"{% if mode == key %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>发送时间（北京时间）
+          <input name="daily_time" type="time" step="60" required value="{{ channel.daily_time|default('21:00') if channel else '21:00' }}">
+        </label>
+      </div>
+      <small>日报按各站点的本地今天汇总，包含执行进度、确认奖励和异常账号编号。仅发日报时不发单条通知，包括异常。启用或改时若已过发送时间，从次日开始。</small>
+    </fieldset>
     {% if kind in ['feishu_hook', 'feishu_app'] %}
       {% set message_type = config.get('message_type', 'interactive' if channel and kind == 'feishu_app' else 'text') %}
       <label>

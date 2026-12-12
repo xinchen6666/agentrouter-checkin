@@ -16,21 +16,26 @@ from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
+from checkin_app.core.account_labels import label_change, normalize_group, normalize_tags
 from checkin_app.core.errors import SafeUserError
-from checkin_app.core.queries import aggregate_stats, latest_public_runs, public_accounts
+from checkin_app.core.queries import cached_stats, latest_public_runs, public_accounts
 from checkin_app.core.scheduler import as_utc, get_account_site, next_run_time, site_today, validate_cron
+from checkin_app.core.selection import parse_selection, selected_accounts, selection_token
+from checkin_app.core.session_expiry import freeze_cookie_lifetimes, session_expiry
 from checkin_app.infra.db import begin_immediate, session_factory as default_session_factory
 from checkin_app.infra.models import AccountModel, NotificationOutboxModel, RunLogModel, SiteModel
 from checkin_app.infra.secrets import SecretBox
 from checkin_app.providers.session_codec import redact_url, validate_cookie_scopes
 from checkin_app.providers.types import BUILTIN_SITES, CheckinOutcome, CheckinStatus, CredentialBundle, SiteSpec
 
-_ACCOUNT_FIELDS = frozenset({"site_id", "site_key", "name", "auth_type", "enabled", "cron_expr", "jitter_seconds", "proxy_override", "note"})
+_ACCOUNT_FIELDS = frozenset({"site_id", "site_key", "name", "auth_type", "enabled", "cron_expr", "jitter_seconds", "proxy_override", "note", "group_name", "tags"})
 _AUTH_TYPES = frozenset({"password", "session", "access_token", "oauth_github"})
 
 
@@ -91,7 +96,9 @@ def _run_summary(run: RunLogModel | None, timezone: str = "Asia/Shanghai") -> di
     }
 
 
-def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | None = None) -> dict[str, Any]:
+def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | None = None, *,
+                  now: datetime) -> dict[str, Any]:
+    from checkin_app.core.issues import expiry_state
     result = {
         "id": account.id, "site_id": site.id, "site_key": site.key, "site_name": site.name, "site_kind": site.kind,
         "name": account.name, "auth_type": account.auth_type, "enabled": account.enabled,
@@ -100,9 +107,13 @@ def _account_view(account: AccountModel, site: SiteModel, latest: RunLogModel | 
         "last_run_at": as_utc(account.last_run_at) if account.last_run_at else None,
         "last_success_date": account.last_success_date, "last_status": account.last_status,
         "manual_hold": account.manual_hold, "consecutive_failures": account.consecutive_failures,
-        "note": account.note, "has_credentials": bool(account.secret_cipher),
+        "note": account.note, "group_name": account.group_name, "tags": list(account.tags),
+        "has_credentials": bool(account.secret_cipher),
         "session_created_at": account.session_created_at,
+        "session_expires_at": as_utc(account.session_expires_at) if account.session_expires_at else None,
+        "session_expiry": expiry_state(account.auth_type, account.session_expires_at, now),
         "latest_run": _run_summary(latest, site.timezone),
+        "selection_token": selection_token(account, site),
     }
     # D-07: a proxy URL may contain a password; the public facade masks userinfo.
     result["proxy_override"] = redact_url(account.proxy_override) if account.proxy_override else None
@@ -216,6 +227,10 @@ class AccountService:
             if not isinstance(values["name"], str) or not values["name"].strip():
                 raise ValueError("Account name is required")
             values["name"] = values["name"].strip()
+        if "group_name" in values:
+            values["group_name"] = normalize_group(values["group_name"])
+        if "tags" in values:
+            values["tags"] = normalize_tags(values["tags"])
         if "cron_expr" in values:
             validate_cron(values["cron_expr"])
         if "jitter_seconds" in values and (not isinstance(values["jitter_seconds"], int) or values["jitter_seconds"] < 0):
@@ -228,8 +243,10 @@ class AccountService:
             values["proxy_override"] = validate_proxy_url(values["proxy_override"])
 
     def _public_views(self, session: Session, account_id: int | None = None, site_key: str | None = None,
-                      *, attention_limit: int | None = None) -> list[dict[str, Any]]:
-        accounts = public_accounts(session, account_id, attention_limit=attention_limit)
+                      *, attention_limit: int | None = None, today: str | None = None) -> list[dict[str, Any]]:
+        now = as_utc(self.clock())
+        accounts = public_accounts(session, account_id, attention_limit=attention_limit,
+                                   today_filter=(today, now) if today else None)
         sites = session.exec(select(SiteModel)).all()
         by_id, by_key = {site.id: site for site in sites}, {site.key: site for site in sites}
         targets = []
@@ -243,16 +260,16 @@ class AccountService:
         result = []
         for account, site in targets:
             run = latest.get(account.id)
-            view = _account_view(account, site, run)
+            view = _account_view(account, site, run, now=now)
             if run is not None and run.site_key != site.key:
                 historical_site = by_key.get(run.site_key)
                 view["latest_run"]["timezone"] = historical_site.timezone if historical_site else "UTC"
             result.append(view)
         return result
 
-    def list_accounts(self, site_key: str | None = None) -> list[dict[str, Any]]:
+    def list_accounts(self, site_key: str | None = None, *, today: str | None = None) -> list[dict[str, Any]]:
         with self.session_factory() as session:
-            return self._public_views(session, site_key=site_key)
+            return self._public_views(session, site_key=site_key, today=today)
 
     def list_attention_accounts(self, limit: int = 8) -> list[dict[str, Any]]:
         """Bounded operational shortcuts; latest_run is a public summary only."""
@@ -260,6 +277,16 @@ class AccountService:
             raise ValueError("Invalid account attention limit")
         with self.session_factory() as session:
             return self._public_views(session, attention_limit=limit)
+
+    def issue_summary(self) -> dict[str, Any]:
+        from checkin_app.core.issues import issue_summary
+        with self.session_factory() as session:
+            return issue_summary(session, as_utc(self.clock()))
+
+    def list_issues(self, *, kind: str = "", site_key: str = "", page: int = 1) -> dict[str, Any]:
+        from checkin_app.core.issues import list_issues
+        with self.session_factory() as session:
+            return list_issues(session, as_utc(self.clock()), kind=kind, site_key=site_key, page=page)
 
     def get_account(self, account_id: int) -> dict[str, Any]:
         """Return metadata/latest summary; use history for full evidence/traces."""
@@ -285,11 +312,13 @@ class AccountService:
         values["proxy_override"] = redact_url(proxy) if proxy else None
         now = as_utc(self.clock())
         try:
+            payload = freeze_cookie_lifetimes(payload, now)
             cipher = self.secret_box.encrypt(payload)
         except Exception:
             raise SafeUserError("credentials_encryption_failed", "Unable to encrypt credentials") from None
         with self.session_factory() as session:
-            account = AccountModel(**values, secret_cipher=cipher, created_at=now, updated_at=now)
+            account = AccountModel(**values, secret_cipher=cipher, created_at=now, updated_at=now,
+                                   session_expires_at=session_expiry(payload["auth_type"], payload))
             site = get_account_site(session, account)
             self._check_cookie_scopes(payload, site)
             account.site_id, account.site_key = site.id, site.key
@@ -297,9 +326,10 @@ class AccountService:
             session.add(account)
             session.commit()
             session.refresh(account)
-            return _account_view(account, site)
+            return _account_view(account, site, now=now)
 
-    def update_account(self, account_id: int, data: Mapping[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+    def update_account(self, account_id: int, data: Mapping[str, Any] | None = None, *,
+                       expected_selection: str | None = None, **fields: Any) -> dict[str, Any]:
         values = {**dict(data or {}), **fields}
         credential_value = values.pop("credentials", None)
         self._validate(values)
@@ -310,6 +340,8 @@ class AccountService:
             if sensitive:
                 self._assert_idle(account, session)
             old_site = get_account_site(session, account)
+            if expected_selection is not None and selection_token(account, old_site) != expected_selection:
+                raise SafeUserError("selection_changed")
             old_raw = None
             if (credential_value is not None and "proxy_override" not in values) or (credential_value is None and "proxy_override" in values):
                 try:
@@ -321,6 +353,10 @@ class AccountService:
             if "auth_type" in values and values["auth_type"] != account.auth_type and credential_value is None:
                 # [DECISION] changing authentication mode requires its new bundle.
                 raise SafeUserError("credentials_required", "New authentication credentials are required")
+            # A metadata-only edit from the Web still posts the visible schedule.
+            # Never re-roll jitter or move an already due run for an unchanged plan.
+            schedule_changed = any(key in values and values[key] != getattr(account, key)
+                                   for key in ("cron_expr", "jitter_seconds"))
             if "site_key" in values and "site_id" not in values:
                 account.site_id = None
             for key, value in values.items():
@@ -339,6 +375,8 @@ class AccountService:
             if credential_value is not None:
                 payload = self._credentials(credential_value, account.auth_type)
                 self._check_cookie_scopes(payload, site)
+                payload = freeze_cookie_lifetimes(payload, as_utc(self.clock()))
+                account.session_expires_at = session_expiry(payload["auth_type"], payload)
                 # Connection settings survive unrelated credential replacement.
                 if not proxy_supplied:
                     payload["proxy_override"] = (old_raw or {}).get("proxy_override", account.proxy_override)
@@ -357,13 +395,20 @@ class AccountService:
                     raise SafeUserError("credentials_encryption_failed", "Unable to encrypt credentials") from None
             if sensitive:
                 account.credential_version += 1
-            if {"cron_expr", "jitter_seconds", "site_id", "site_key"} & values.keys():
+            if schedule_changed or site.id != old_site.id:
                 account.next_run_at = next_run_time(account, site.to_spec(), self.clock(), rng=self.rng)
             account.updated_at = as_utc(self.clock())
-            session.add(account)
-            session.commit()
-            session.refresh(account)
-            return _account_view(account, site)
+            return self._save_account(session, account)
+
+    def _save_account(self, session: Session, account: AccountModel) -> dict[str, Any]:
+        # Render the same bounded latest-run projection as GET, under this
+        # write transaction so a concurrent edit cannot change the response.
+        account.selection_revision = uuid4().hex
+        session.add(account)
+        session.flush()
+        view = self._public_views(session, account.id)[0]
+        session.commit()
+        return view
 
     def set_credentials(self, account_id: int, credentials: Any) -> dict[str, Any]:
         """D-07: Web form replacement; explicit clear_manual_hold is separate."""
@@ -379,9 +424,7 @@ class AccountService:
             site = get_account_site(session, account)
             account.next_run_at = next_run_time(account, site.to_spec(), self.clock(), rng=self.rng)
             account.updated_at = as_utc(self.clock())
-            session.add(account)
-            session.commit()
-            return _account_view(account, site)
+            return self._save_account(session, account)
 
     def pause(self, account_id: int) -> dict[str, Any]:
         return self.update_account(account_id, enabled=False)
@@ -389,6 +432,42 @@ class AccountService:
     def resume(self, account_id: int) -> dict[str, Any]:
         # [DECISION] resuming scheduling does not implicitly bypass manual_hold.
         return self.update_account(account_id, enabled=True)
+
+    def set_selected_enabled(self, selection: list[str], *, enabled: bool) -> int:
+        """Match pause/resume semantics; never clear a hold or reschedule here."""
+        if type(enabled) is not bool:
+            raise ValueError("Invalid enabled flag")
+        selected = parse_selection(selection)
+        with self.session_factory() as session:
+            begin_immediate(session)
+            rows = selected_accounts(session, selected)
+            now = as_utc(self.clock())
+            changed = 0
+            for account, _ in rows:
+                if account.enabled != enabled:
+                    account.enabled, account.updated_at = enabled, now
+                    account.selection_revision = uuid4().hex
+                    changed += 1
+            session.commit()
+            return changed
+
+    def organize_selected(self, selection: list[str], *, action: str, value: str = "") -> int:
+        """Only rewrite labels and version metadata, never scheduling or credentials."""
+        selected = parse_selection(selection)
+        change = label_change(action, value)
+        with self.session_factory() as session:
+            begin_immediate(session)
+            rows = selected_accounts(session, selected, labels=True)
+            now = as_utc(self.clock())
+            changed = 0
+            for account, _ in rows:
+                group, tags = change(account)
+                if (group, tags) != (account.group_name, account.tags):
+                    account.group_name, account.tags = group, tags
+                    account.selection_revision, account.updated_at = uuid4().hex, now
+                    changed += 1
+            session.commit()
+            return changed
 
     def delete_account(self, account_id: int) -> None:
         with self.session_factory() as session:
@@ -417,15 +496,23 @@ class CheckinService:
     async def trigger_checkin(self, account_id: int, trigger: str = "manual") -> CheckinOutcome | str:
         return await self.runner.execute(account_id, trigger)
 
-    async def submit_batch(self, site_key: str | None = None, trigger: str = "manual", account_id: int | None = None, request_id: str | None = None) -> dict[str, Any]:
+    async def submit_batch(self, site_key: str | None = None, trigger: str = "manual",
+                           account_id: int | None = None, request_id: str | None = None, *,
+                           selection: list[str] | None = None) -> dict[str, Any]:
         """Persist acceptance, then execute on owned tasks independent of callers."""
-        return await self._batches.submit(site_key, trigger, account_id, request_id)
+        return await self._batches.submit(site_key, trigger, account_id, request_id, selection=selection)
 
     def get_batch(self, job_id: str) -> dict[str, Any]:
         return self._batches.get(job_id)
 
     def list_batches(self, limit: int = 10) -> list[dict[str, Any]]:
         return self._batches.list_recent(limit)
+
+    def list_batch_history(self, *, page: int = 1, status: str = "", trigger: str = "") -> dict[str, Any]:
+        return self._batches.history(page=page, status=status, trigger=trigger)
+
+    def get_batch_detail(self, job_id: str, *, page: int = 1) -> dict[str, Any]:
+        return self._batches.detail(job_id, page=page)
 
     async def wait_batch(self, job_id: str) -> dict[str, Any]:
         return await self._batches.wait(job_id)
@@ -472,10 +559,25 @@ class CheckinService:
         return {"runs": runs[:limit], "limit": limit, "offset": offset, "status": status or "",
                 "has_next": len(runs) > limit, "has_previous": offset > 0}
 
+    def get_monthly_report(self, *, month: str = "", site_key: str = "", dimension: str = "account",
+                           order: str = "reward", page: int = 1) -> dict[str, Any]:
+        from checkin_app.core.reports import monthly_report
+        with self.session_factory() as session:
+            return monthly_report(session, as_utc(self.clock()), month=month, site_key=site_key,
+                                  dimension=dimension, order=order, page=page)
+
+    def export_report_csv(self, *, start: str, end: str, site_key: str = "") -> bytes:
+        from checkin_app.core.report_csv import encode_report
+        from checkin_app.core.reports import export_rows
+        with self.session_factory() as session:
+            rows = export_rows(session, as_utc(self.clock()), start=start, end=end, site_key=site_key)
+        # Release the WAL snapshot before encoding or handing data to the client.
+        return encode_report(rows)
+
     def get_stats(self) -> dict[str, Any]:
         """SQL aggregates preserve latest state, attempts and confirmed increments."""
         with self.session_factory() as session:
-            return aggregate_stats(session, as_utc(self.clock()))
+            return cached_stats(session, as_utc(self.clock()))
 
 
 def _https_origin(value: str) -> str:
@@ -601,6 +703,10 @@ class SiteService:
                     raise ValueError
             except (TypeError, ValueError, KeyError, OverflowError):
                 raise SafeUserError("invalid_site_configuration", "Invalid site configuration") from None
+            # Re-applying SITES_JSON must not rotate a proxy cipher, invalidate
+            # site checks, or make open account selections stale on every boot.
+            if current is not None and current_spec == spec and current.enabled == enabled:
+                return _site_view(current)
             if current_spec is not None and any(
                 getattr(current_spec, field) != getattr(spec, field)
                 for field in SiteSpec.__dataclass_fields__ if field not in {"key", "name"}
@@ -622,6 +728,16 @@ class SiteService:
             current.enabled = enabled
             current.updated_at = as_utc(self.clock())
             session.add(current)
+            if current_spec is not None and current_spec.timezone != spec.timezone:
+                # next_run_at is UTC but cron is site-local. Include paused and
+                # legacy accounts; keep success, hold and retry history intact.
+                linked = select(AccountModel).where(
+                    (AccountModel.site_id == current.id) |
+                    (AccountModel.site_id.is_(None) & (AccountModel.site_key == current.key))
+                ).options(load_only(AccountModel.id, AccountModel.cron_expr, AccountModel.jitter_seconds))
+                for account in session.exec(linked):
+                    account.next_run_at = next_run_time(account, spec, current.updated_at)
+                    account.updated_at = current.updated_at
             session.commit()
             session.refresh(current)
             return _site_view(current)

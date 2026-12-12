@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-import re
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
+from itertools import batched
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
+from sqlalchemy import or_
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
 from checkin_app.core.errors import SafeUserError
-from checkin_app.infra.db import session_factory as default_session_factory
+from checkin_app.infra.db import begin_immediate, run_db_job, session_factory as default_session_factory
 from checkin_app.infra.models import AccountModel, RunLogModel, SiteModel
 from checkin_app.providers.types import CheckinOutcome, CheckinStatus, SiteSpec
 
@@ -44,12 +46,12 @@ def get_account_site(session: Session, account: AccountModel) -> SiteModel:
     return site
 
 
-def site_today(site: SiteSpec, now: datetime) -> str:
+def site_today(site: SiteSpec | SiteModel, now: datetime) -> str:
     """D-01: success and retry suppression use the site's calendar date."""
     return as_utc(now).astimezone(ZoneInfo(site.timezone)).date().isoformat()
 
 
-def site_day_bounds(site: SiteSpec, now: datetime) -> tuple[datetime, datetime]:
+def site_day_bounds(site: SiteSpec | SiteModel, now: datetime) -> tuple[datetime, datetime]:
     local = as_utc(now).astimezone(ZoneInfo(site.timezone))
     start = datetime.combine(local.date(), time.min, local.tzinfo)
     end = datetime.combine(local.date() + timedelta(days=1), time.min, local.tzinfo)
@@ -74,7 +76,7 @@ def validate_cron(expression: str) -> None:
 
 def next_run_time(
     account: AccountModel,
-    site: SiteSpec,
+    site: SiteSpec | SiteModel,
     now: datetime,
     *,
     rng: Any = random,
@@ -94,12 +96,39 @@ def next_run_time(
     return avoid_peak(scheduled + timedelta(seconds=delay))
 
 
-def has_cron_today(account: AccountModel, site: SiteSpec, now: datetime) -> bool:
+def has_cron_today(account: AccountModel, site: SiteSpec | SiteModel, now: datetime) -> bool:
     """D-01: catchup starts only after an occurrence on this site's date."""
     local = as_utc(now).astimezone(ZoneInfo(site.timezone))
     validate_cron(account.cron_expr)
     previous = croniter(account.cron_expr, local + timedelta(microseconds=1)).get_prev(datetime)
     return previous.date() == local.date() and previous <= local
+
+
+def _today_history(
+    session: Session, days: dict[str, tuple[str, datetime, datetime]],
+) -> tuple[set[tuple[int, str]], dict[tuple[int, str], datetime]]:
+    """Read each site's day once, not an account's whole history per tick."""
+    blocked: set[tuple[int, str]] = set()
+    latest: dict[tuple[int, str], datetime] = {}
+    run = RunLogModel
+    # Keep SQL expression depth and bind count bounded even with many sites.
+    # Explicit business dates win; only undated legacy rows use UTC bounds.
+    for group in batched(days.items(), 100):
+        filters = []
+        for site_key, (today, start, end) in group:
+            site = run.site_key == site_key
+            filters.append(site & (run.business_date == today))
+            legacy = site & (run.started_at >= start) & (run.started_at < end)
+            filters.extend((legacy & run.business_date.is_(None), legacy & (run.business_date == "")))
+        query = (select(run.account_id, run.site_key, run.status, run.evidence, run.started_at, run.finished_at)
+                 .where(or_(*filters)).order_by(run.started_at.desc(), run.id.desc()))
+        for identifier, site_key, status, evidence, started, finished in session.exec(query):
+            key = (identifier, site_key)
+            latest.setdefault(key, finished or started)
+            # A later manual failure must not erase an earlier uncertain write.
+            if status == CheckinStatus.UNVERIFIED.value or evidence.get("write_timeout"):
+                blocked.add(key)
+    return blocked, latest
 
 
 class CheckinScheduler:
@@ -183,94 +212,107 @@ class CheckinScheduler:
             session.commit()
             return as_utc(account.next_run_at)
 
-    async def tick(self) -> list[asyncio.Task[Any]]:
-        """Plan a tick and return started tasks; callers may await them in tests.
+    def _plan_account(self, account: AccountModel, site: SiteModel, now: datetime, today: str,
+                      blocked: bool, last_finished: datetime | None) -> str | None:
+        due = account.next_run_at is not None and as_utc(account.next_run_at) <= now
+        if account.last_success_date == today:
+            if account.next_run_at is None or due:
+                account.next_run_at = next_run_time(account, site, now, rng=self.rng)
+            return None
+        last_today = account.last_run_at is not None and site_today(site, account.last_run_at) == today
+        if blocked or (last_today and account.last_status == CheckinStatus.UNVERIFIED.value):
+            if account.next_run_at is None or due or site_today(site, account.next_run_at) == today:
+                account.next_run_at = next_run_time(account, site, now, rng=self.rng, tomorrow=True)
+            return None
+        if last_today and account.last_status == CheckinStatus.FAILED.value:
+            count = max(1, account.consecutive_failures)
+            if count > len(self.retry_delays):
+                return None
+            base = as_utc(last_finished or account.last_run_at)
+            retry_at = avoid_peak(base + timedelta(seconds=self.retry_delays[count - 1]))
+            if site_today(site, retry_at) != today:
+                if account.next_run_at is None or site_today(site, account.next_run_at) <= today:
+                    account.next_run_at = next_run_time(account, site, now, rng=self.rng, tomorrow=True)
+                return None
+            if account.next_run_at is None or as_utc(account.next_run_at) != retry_at:
+                account.next_run_at = retry_at
+            return "cron" if retry_at <= now else None
+        if account.next_run_at is None:
+            account.next_run_at = next_run_time(account, site, now, rng=self.rng)
+        scheduled_day = site_today(site, account.next_run_at)
+        if due:
+            if scheduled_day < today:
+                if has_cron_today(account, site, now):
+                    return "catchup"
+                account.next_run_at = next_run_time(account, site, now, rng=self.rng)
+                return None
+            return "cron"
+        # D-12: never bypass today's persisted jitter window with catchup.
+        if not last_today and scheduled_day != today and has_cron_today(account, site, now):
+            return "catchup"
+        return None
 
-        Planning holds no session across await/provider work. The runner's DB
-        claim resolves races with manual/Bot calls; _inflight avoids local churn.
-        """
-        async with self._tick_lock:
-            recover = getattr(self.runner, "recover_expired", None)
-            if recover is not None:
-                recover()
+    def _plan(self, inflight: frozenset[int]) -> list[tuple[int, str]]:
+        recover = getattr(self.runner, "recover_expired", None)
+        if recover is not None:
+            recover()
+        planned = []
+        with self.session_factory() as session:
+            # Serialize rescheduling with site/account edits. No network work or
+            # awaits inside the transaction, and no ORM objects leave the worker.
+            begin_immediate(session)
             now = as_utc(self.clock())
-            planned: list[tuple[int, str]] = []
-            with self.session_factory() as session:
-                accounts = session.exec(
-                    select(AccountModel)
-                    .where(AccountModel.enabled == True, AccountModel.manual_hold == False)  # noqa: E712
-                    .order_by(AccountModel.id)
-                ).all()
-                for account in accounts:
-                    if account.id is None or account.id in self._inflight:
-                        continue
+            sites = session.exec(select(SiteModel).options(load_only(
+                SiteModel.id, SiteModel.key, SiteModel.enabled, SiteModel.timezone))).all()
+            by_id = {site.id: site for site in sites}
+            by_key = {site.key: site for site in sites}
+            days = {}
+            for site in sites:
+                if site.enabled:
                     try:
-                        site = get_account_site(session, account)
-                        if not site.enabled:
-                            continue
-                        spec = site.to_spec()
-                        today = site_today(spec, now)
-                        due = account.next_run_at is not None and as_utc(account.next_run_at) <= now
-                        if account.last_success_date == today:
-                            if account.next_run_at is None or due:
-                                account.next_run_at = next_run_time(account, spec, now, rng=self.rng)
-                                session.add(account)
-                            continue
-                        start, end = site_day_bounds(spec, now)
-                        day_runs = session.exec(
-                            select(RunLogModel)
-                            .where(RunLogModel.account_id == account.id, RunLogModel.site_key == spec.key, ((RunLogModel.business_date == today) | ((RunLogModel.business_date == None) & (RunLogModel.started_at >= start) & (RunLogModel.started_at < end))))
-                            .order_by(RunLogModel.started_at.desc(), RunLogModel.id.desc())
-                        ).all()
-                        # D-06: a later manual failure must not erase an earlier
-                        # uncertain write's same-day retry prohibition.
-                        blocked_today = any(
-                            run.status == CheckinStatus.UNVERIFIED.value or bool(run.evidence.get("write_timeout"))
-                            for run in day_runs
-                        )
-                        last_today = account.last_run_at is not None and site_today(spec, account.last_run_at) == today
-                        blocked_today = blocked_today or (last_today and account.last_status == CheckinStatus.UNVERIFIED.value)
-                        if blocked_today:
-                            if account.next_run_at is None or site_today(spec, account.next_run_at) == today or due:
-                                account.next_run_at = next_run_time(account, spec, now, rng=self.rng, tomorrow=True)
-                                session.add(account)
-                            continue
-                        if last_today and account.last_status == CheckinStatus.FAILED.value:
-                            count = max(1, account.consecutive_failures)
-                            if count > len(self.retry_delays):
-                                continue
-                            last_finished = (day_runs[0].finished_at or day_runs[0].started_at) if day_runs else account.last_run_at
-                            retry_at = avoid_peak(as_utc(last_finished) + timedelta(seconds=self.retry_delays[count - 1]))
-                            if site_today(spec, retry_at) != today:
-                                account.next_run_at = next_run_time(account, spec, now, rng=self.rng, tomorrow=True)
-                                session.add(account)
-                                continue
-                            account.next_run_at = retry_at
-                            session.add(account)
-                            if retry_at <= now:
-                                planned.append((account.id, "cron"))
-                            continue
-                        if account.next_run_at is None:
-                            account.next_run_at = next_run_time(account, spec, now, rng=self.rng)
-                            session.add(account)
-                        if due:
-                            # A missed earlier calendar day is a restart catchup.
-                            source = "catchup" if site_today(spec, account.next_run_at) < today else "cron"
-                            if source == "catchup" and not has_cron_today(account, spec, now):
-                                account.next_run_at = next_run_time(account, spec, now, rng=self.rng)
-                                session.add(account)
-                                continue
-                            planned.append((account.id, source))
-                        elif not last_today and has_cron_today(account, spec, now):
-                            # D-12: honour today's persisted cron+jitter instead
-                            # of letting catchup bypass a future jitter window.
-                            if site_today(spec, account.next_run_at) != today:
-                                planned.append((account.id, "catchup"))
-                    except (LookupError, ValueError, KeyError):
-                        # [DECISION] invalid config is skipped without crashing
-                        # unrelated accounts; Web validation prevents new cases.
-                        logger.warning("Invalid schedule for account %s", account.id)
-                session.commit()
+                        days[site.key] = (site_today(site, now), *site_day_bounds(site, now))
+                    except (ValueError, KeyError):
+                        logger.warning("Invalid schedule timezone for site %s", site.id)
+            model = AccountModel
+            # A manual/Bot job may finish while the worker hands the plan back
+            # to the event loop. Never plan over its live lease on stale history.
+            available = (model.claim_token.is_(None) | model.running_until.is_(None) |
+                         (model.running_until <= now))
+            query = (select(model).where(model.enabled.is_(True), model.manual_hold.is_(False), available)
+                     .options(load_only(model.id, model.site_id, model.site_key, model.cron_expr,
+                                        model.jitter_seconds, model.next_run_at, model.last_success_date,
+                                        model.last_run_at, model.last_status, model.consecutive_failures))
+                     .order_by(model.id))
+            targets, needed = [], {}
+            for account in session.exec(query):
+                if account.id in inflight:
+                    continue
+                site = by_id.get(account.site_id) or by_key.get(account.site_key)
+                if site is None or site.key not in days:
+                    continue
+                today = days[site.key][0]
+                targets.append((account, site, today))
+                if account.last_success_date != today:
+                    needed[site.key] = days[site.key]
+            blocked, latest = _today_history(session, needed)
+            for account, site, today in targets:
+                key = (account.id, site.key)
+                try:
+                    trigger = self._plan_account(account, site, now, today, key in blocked, latest.get(key))
+                    if trigger:
+                        planned.append((account.id, trigger))
+                except (LookupError, ValueError):
+                    logger.warning("Invalid schedule for account %s", account.id)
+            session.commit()
+        return planned
+
+    async def tick(self) -> list[asyncio.Task[Any]]:
+        """Keep task ownership on the event loop and SQLite planning off it."""
+        async with self._tick_lock:
+            inflight = frozenset(self._inflight)
+            planned = await run_db_job(self.session_factory, self._plan, inflight)
+            if self._stop.is_set():
+                return []
             tasks = []
             for account_id, trigger in planned:
                 task = asyncio.create_task(self.runner.execute(account_id, trigger), name=f"checkin-{account_id}")

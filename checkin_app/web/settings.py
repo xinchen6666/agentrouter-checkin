@@ -24,6 +24,12 @@ class WebSettings(BaseSettings):
     instance_lock_path: Path = Field(default=Path("data/.web.lock"), validation_alias="INSTANCE_LOCK_PATH")
     public_base_url: str | None = Field(default=None, validation_alias="PUBLIC_BASE_URL")
     background_tasks_enabled: bool = Field(default=True, validation_alias="ENABLE_BACKGROUND_TASKS")
+    site_health_enabled: bool = Field(default=False, validation_alias="SITE_HEALTH_ENABLED")
+    site_health_interval_minutes: int = Field(default=30, ge=5, le=1440, validation_alias="SITE_HEALTH_INTERVAL_MINUTES")
+    auto_backup_enabled: bool = Field(default=False, validation_alias="AUTO_BACKUP_ENABLED")
+    auto_backup_time: str = Field(default="03:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+                                  validation_alias="AUTO_BACKUP_TIME")
+    auto_backup_keep: int = Field(default=7, ge=1, le=365, validation_alias="AUTO_BACKUP_KEEP")
     sites_json: SecretStr | None = Field(default=None, validation_alias="SITES_JSON")
     feishu_app_id: str | None = Field(default=None, validation_alias="FEISHU_APP_ID")
     feishu_app_secret: SecretStr | None = Field(default=None, validation_alias="FEISHU_APP_SECRET")
@@ -70,6 +76,15 @@ class WebSettings(BaseSettings):
         if not value.startswith("sqlite:///"):
             raise ValueError("DB_URL must be a SQLite URL beginning with sqlite:///")
         return value
+
+    @model_validator(mode="after")
+    def validate_backup_database(self):
+        if self.background_tasks_enabled and self.auto_backup_enabled:
+            path = self.db_url.removeprefix("sqlite:///")
+            if (not path or path == ":memory:" or path.startswith(("file:", "//"))
+                    or "?" in path or "\x00" in path or not Path(path).name):
+                raise ValueError("Automatic backups require a plain local SQLite file URL")
+        return self
 
     @field_validator("notify_strategy")
     @classmethod

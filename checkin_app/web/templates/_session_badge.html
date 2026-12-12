@@ -1,0 +1,14 @@
+{% macro session_badge(account, detailed=false) -%}
+  {% if account.session_expiry in ('expired', 'expiring') %}
+    <span class="badge {{ 'danger' if account.session_expiry == 'expired' else 'warn' }}" title="{{ account.session_expires_at|display_time(account.timezone) }}">
+      {{ 'Session 已到期' if account.session_expiry == 'expired' else 'Session 7 天内到期' }}
+    </span>
+  {% endif %}
+  {% if detailed and account.auth_type == 'session' %}
+    {% if account.session_expires_at %}
+      <small class="session-deadline">Cookie 到期时间：<time>{{ account.session_expires_at|display_time(account.timezone) }}</time></small>
+    {% else %}
+      <small class="session-deadline">Session 有效期未知。可导入带到期时间的本站 Cookie JSON。</small>
+    {% endif %}
+  {% endif %}
+{%- endmacro %}

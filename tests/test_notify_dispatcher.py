@@ -157,6 +157,30 @@ async def test_channel_policy_suppression_and_no_channel_diagnostics(env):
     assert row(env, another).status == "failed" and row(env, another).last_error == "no_enabled_channel"
 
 
+@pytest.mark.parametrize("batch_size", [1, 100])
+async def test_suppressed_batch_cannot_consume_next_unassigned_alert(env, batch_size):
+    target = channel(env, strategy="fail_only")
+    with env[0]() as session:
+        session.add_all(NotificationOutboxModel(run_id=env[4], payload={"status": "success"})
+                        for _ in range(batch_size))
+        session.commit()
+    alert = enqueue(env, status="failed")
+    sender = type("Sender", (), {"send_text": AsyncMock()})()
+    dispatcher = make(env, sender, batch_size=batch_size)
+    try:
+        await dispatcher.tick()
+        pending = row(env, alert)
+        assert pending.status == "pending" and pending.channel_id is None
+        assert pending.last_error is None and pending.last_attempt_at is None
+        assert await dispatcher.tick() == 1
+        assert await dispatcher.tick() == 0
+        delivered = row(env, alert)
+        assert delivered.status == "sent" and delivered.channel_id == target
+        sender.send_text.assert_awaited_once()
+    finally:
+        await dispatcher.stop()
+
+
 async def test_db_is_authoritative_events_only_wake_and_stop_unsubscribes(env):
     bus = AsyncEventBus()
     channel(env)

@@ -1,0 +1,84 @@
+{% extends 'base.html' %}
+{% from '_session_badge.html' import session_badge %}
+{% from '_batch_macros.html' import pager %}
+{% set filters = [('', '全部异常'), ('hold', '人工暂停'), ('review', '待核验 / 需人工'), ('failed', '运行失败'), ('expired', 'Session 已到期'), ('expiring', '7 天内到期')] %}
+{% set scope = report.site_key|urlencode %}
+{% set path = '/issues?kind=' ~ report.kind ~ '&site_key=' ~ scope ~ '&page=' %}
+{% block title %}异常中心 · 签到管理{% endblock %}
+{% block mobile_title %}异常中心{% endblock %}
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <h1>异常中心</h1>
+      <p class="muted">按账号汇总当前问题，包含已暂停账号。一个账号可命中多个分类，总数不重复计算。</p>
+    </div>
+    <div class="heading-actions">
+      <a class="btn" href="{{ path }}{{ report.page }}">刷新</a>
+      <a class="btn" href="/accounts">账号管理</a>
+    </div>
+  </div>
+  <nav class="issue-filters" aria-label="按问题筛选">
+    {% for key, label in filters %}
+      <a href="/issues?kind={{ key }}&amp;site_key={{ scope }}"{% if report.kind == key %} aria-current="page"{% endif %}>
+        <span>{{ label }}</span><strong class="num">{{ report.counts[key or 'total'] }}</strong>
+      </a>
+    {% endfor %}
+  </nav>
+  <section class="panel issue-panel" aria-labelledby="issue-list-heading">
+    <div class="section-heading">
+      <h2 id="issue-list-heading">{{ '有效期未知' if report.kind == 'unknown' else '待处理账号' }} <small class="num">共 {{ report.total }} 个</small></h2>
+      <form class="actions" method="get" action="/issues" id="issue-site">
+        <input type="hidden" name="kind" value="{{ report.kind }}">
+        <select name="site_key" aria-label="按站点筛选">
+          <option value="">全部站点</option>
+          {% for site in report.sites %}
+            <option value="{{ site.key }}"{% if report.site_key == site.key %} selected{% endif %}>{{ site.name }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-sm" type="submit">筛选</button>
+        {% if report.site_key or report.kind %}<a class="btn btn-sm btn-ghost" href="/issues">重置</a>{% endif %}
+      </form>
+    </div>
+    <div class="issue-note">
+      <span>只根据本站 session Cookie 的明确期限提醒，不代表实际登录状态。有效期未知本身不算异常。</span>
+      <a href="/issues?kind=unknown&amp;site_key={{ scope }}"{% if report.kind == 'unknown' %} aria-current="page"{% endif %}>有效期未知 {{ report.counts.unknown }} 个</a>
+    </div>
+    {% if report.accounts %}
+      <ul class="issue-list">
+        {% for account in report.accounts %}
+          <li data-issue-account="{{ account.id }}">
+            <div class="issue-identity">
+              <strong>{{ account.name }}</strong>
+              <small>#{{ account.id }} · {{ account.site_name }}{% if account.group_name %} · {{ account.group_name }}{% endif %}</small>
+              {% if not account.enabled or not account.site_enabled %}<small>{{ '定时已暂停' if not account.enabled else '站点已停用' }}</small>{% endif %}
+            </div>
+            <div class="issue-reasons">
+              <div class="badge-row">
+                {% if account.manual_hold %}<span class="badge warn">人工暂停</span>{% endif %}
+                {% if account.last_status in ('manual_required', 'unverified') %}<span class="badge warn">{{ status_label(account.last_status) }}</span>{% endif %}
+                {% if account.consecutive_failures > 0 %}<span class="badge danger">连续失败 {{ account.consecutive_failures }} 次</span>
+                {% elif account.last_status == 'failed' %}<span class="badge danger">运行失败</span>{% endif %}
+                {{ session_badge(account, detailed=true) }}
+              </div>
+              {% if account.last_run_at %}<small>最近运行：{{ account.last_run_at|display_time(account.timezone) }}</small>{% endif %}
+              {% if account.manual_hold %}<p>先核对站点记录，确认后再到账号管理解除人工暂停。</p>
+              {% elif account.last_status in ('manual_required', 'unverified') %}<p>先核对站点流水和运行历史，避免重复签到。</p>
+              {% elif account.session_expiry in ('expired', 'expiring') %}<p>在本站重新登录，导入新的会话凭据。</p>
+              {% elif account.last_status == 'failed' or account.consecutive_failures %}<p>查看失败记录，检查站点健康与登录配置。</p>
+              {% endif %}
+            </div>
+            <div class="issue-actions">
+              <a class="btn btn-sm" href="/accounts/{{ account.id }}/history">查看历史</a>
+              <a class="btn btn-sm" href="/accounts/{{ account.id }}/edit">更新凭据</a>
+              {% if account.manual_hold %}<a class="issue-link" href="/accounts#account-row-{{ account.id }}">定位到账号</a>
+              {% elif account.last_status == 'failed' or account.consecutive_failures %}<a class="issue-link" href="/sites">检查站点</a>{% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+      {{ pager(report, path, '问题账号') }}
+    {% else %}
+      <p class="empty">{% if report.kind or report.site_key %}没有匹配的账号。<a href="/issues">查看全部异常</a>{% else %}暂无需要处理的账号。{% endif %}</p>
+    {% endif %}
+  </section>
+{% endblock %}

@@ -54,6 +54,8 @@ def test_production_lifespan_starts_and_stops_all_configured_services(tmp_path, 
         assert client.get("/accounts", headers={"X-Admin-Token": "lifecycle-private-token"}).status_code == 200
         assert events == [("start", "dispatcher"), ("start", "scheduler"), ("start", "feishu"), ("start", "telegram")]
         assert app.state.services.account_service.secret_box is not None
+        assert isinstance(app.state.services.admin_auth_store, runtime.AdminAuthStore)
+        assert isinstance(app.state.services.site_health, runtime.SiteHealthService)
         assert len(app.state.services.site_service.list_sites()) == 2
     assert events[-4:] == [("stop", "telegram"), ("stop", "feishu"), ("stop", "scheduler"), ("stop", "dispatcher")]
     assert not app.state.ready

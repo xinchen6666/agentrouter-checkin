@@ -201,6 +201,85 @@ async def test_disabled_accounts_sites_and_manual_holds_are_skipped(env):
     assert await tick_and_wait(scheduler_for(env)) == []
 
 
+@pytest.mark.parametrize("day", ["2026-11-29", None, ""])
+async def test_earlier_timeout_blocks_later_manual_failure_for_site_day(env, day):
+    factory, _, clock, identifier, _ = env
+    now = clock()
+    with factory() as session:
+        account = session.get(AccountModel, identifier)
+        account.next_run_at = now - timedelta(minutes=1)
+        account.last_status, account.last_run_at = "failed", now - timedelta(minutes=10)
+        for minutes in (20, 10):
+            session.add(RunLogModel(account_id=identifier, site_key="agentrouter", status="failed",
+                                    business_date=day, started_at=now - timedelta(minutes=minutes),
+                                    evidence={"write_timeout": minutes == 20}))
+        session.commit()
+    provider = AsyncMock()
+    assert await tick_and_wait(scheduler_for(env, provider)) == []
+    provider.assert_not_awaited()
+    with factory() as session:
+        account = session.get(AccountModel, identifier)
+        assert as_utc(account.next_run_at) == datetime(2026, 11, 29, 17, tzinfo=UTC)
+
+
+async def test_scheduling_ignores_previous_day_and_other_site_history(env):
+    factory, _, clock, identifier, _ = env
+    with factory() as session:
+        for key, day in (("agentrouter", "2026-11-28"), ("anyrouter", "2026-11-29")):
+            session.add(RunLogModel(account_id=identifier, site_key=key, status="unverified",
+                                    business_date=day, started_at=clock()))
+        session.commit()
+    assert len(await tick_and_wait(scheduler_for(env))) == 1
+
+
+async def test_live_manual_job_is_not_in_the_scheduler_plan(env):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def manual(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return CheckinOutcome(CheckinStatus.UNVERIFIED, "needs review")
+
+    scheduler = scheduler_for(env, manual)
+    active = asyncio.create_task(scheduler.runner.execute(env[3], "manual"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        assert await tick_and_wait(scheduler) == []
+    finally:
+        release.set()
+        await active
+    assert await tick_and_wait(scheduler) == []
+
+
+async def test_stop_collects_worker_without_dispatching_its_plan(env, monkeypatch):
+    import threading
+
+    entered = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    release, finished = threading.Event(), threading.Event()
+    provider = AsyncMock()
+    scheduler = scheduler_for(env, provider)
+
+    def plan(inflight):
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(timeout=5)
+        finished.set()
+        return [(env[3], "cron")]
+
+    monkeypatch.setattr(scheduler, "_plan", plan)
+    await scheduler.start()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        stopping = asyncio.create_task(scheduler.stop())
+        await asyncio.wait_for(scheduler._stop.wait(), timeout=3)
+        assert not stopping.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(stopping, timeout=3)
+    assert finished.is_set() and not scheduler.running
+    provider.assert_not_awaited()
+
+
 async def test_start_stop_idempotent_and_reschedule_persists(env):
     scheduler = scheduler_for(env)
     scheduled = scheduler.reschedule_account(env[3])

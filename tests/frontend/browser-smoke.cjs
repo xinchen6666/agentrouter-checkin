@@ -54,6 +54,14 @@ async function main() {
             await route.fulfill({status: 202, contentType: "text/html", body: '<section id="batch-progress" class="panel"><p>模拟受理，未执行真实签到。</p></section>'});
           } else if (url.pathname === "/accounts") {
             await route.fulfill({status: 200, contentType: "text/html", body: fixtures.fragments["/accounts"].body});
+          } else if (["/accounts/selected/pause", "/accounts/selected/resume"].includes(url.pathname)) {
+            assert.equal(url.searchParams.get("site_key"), "agentrouter");
+            await route.fulfill({status: 200, contentType: "text/html", body: fixtures.fragments["/accounts?site_key=agentrouter"].body});
+          } else if (url.pathname === "/accounts/selected/organize") {
+            assert.equal(url.searchParams.get("site_key"), "agentrouter");
+            await route.fulfill({status: 200, contentType: "text/html", body: fixtures.organized});
+          } else if (url.pathname === "/sites/agentrouter/health") {
+            await route.fulfill({status: 200, contentType: "text/html", body: fixtures.checked});
           } else if (url.pathname === "/accounts/1") {
             const row = fixtures.fragments["/accounts"].body.match(/<tr id="account-row-1"[\s\S]*?<\/tr>/)[0];
             await route.fulfill({status: 200, contentType: "text/html", body: row});
@@ -77,7 +85,7 @@ async function main() {
               '<div class="bindings-list"><p class="empty">暂无有效候选。</p></div></section>'});
           return;
         }
-        const entry = group[url.pathname];
+        const entry = group[url.pathname + url.search] || group[url.pathname];
         assert.ok(entry, `Missing safe fixture for ${request.method()} ${url.pathname}`);
         const headers = {...entry.headers};
         delete headers["content-length"];
@@ -257,6 +265,169 @@ async function main() {
       assert.equal(new URLSearchParams(mutation.body).get("request_id"), token);
       assert.match(await form.locator('[name="request_id"]').inputValue(), /^[a-f0-9]{32}$/);
       await noErrors(desktop);
+    });
+    await check("selected actions only submit confirmed visible rows, never the global scope", async () => {
+      const state = await setup({colorScheme: "dark", reducedMotion: "reduce"});
+      const view = state.page;
+      await ready(view, "/accounts?site_key=agentrouter");
+      const picks = view.locator("[data-account-pick]");
+      const all = view.locator("[data-select-visible]");
+      const trigger = view.locator('[data-selection-action="trigger"]');
+      const submit = trigger.locator("button");
+      const accept = view.locator("[data-confirm-accept]");
+      const count = view.locator("[data-selected-count]");
+      assert.equal(await picks.count(), 3);
+      assert.ok(await submit.isDisabled());
+      await all.check();
+      assert.equal(await count.textContent(), "已选 3 个");
+      await view.locator('[data-filter-state="ok"]').click();
+      assert.equal(await count.textContent(), "已选 2 个");
+      await view.locator('[data-filter-state="all"]').click();
+      assert.ok(await all.evaluate(input => input.indeterminate));
+      assert.ok(!await picks.nth(1).isChecked());
+      await view.screenshot({path: path.join(outputDir, "selected-accounts.png"), fullPage: true});
+      await view.locator("[data-filter-search]").fill("工作");
+      await view.locator("[data-filter-search]").clear();
+      assert.equal(await count.textContent(), "已选 1 个");
+      await view.locator("[data-clear-selection]").click();
+      assert.ok(await submit.isDisabled());
+      await picks.first().check();
+      await submit.click();
+      await view.locator("[data-confirm-cancel]").click();
+      await submit.click();
+      await picks.nth(2).evaluate(input => { input.checked = true; });
+      await accept.click();
+      assert.match(await view.locator("#flash").textContent(), /页面内容已变化/);
+      await view.locator('form[action="/accounts/trigger-all"] button').click();
+      assert.match(await view.locator("#confirmation-message").textContent(), /不受勾选或筛选影响/);
+      await view.keyboard.press("Escape");
+      assert.equal(state.requests.length, 0);
+      await picks.nth(2).dispatchEvent("change");
+      const operation = await trigger.locator('[name="request_id"]').inputValue();
+      const choices = [await picks.first().inputValue(), await picks.nth(2).inputValue()];
+      await submit.click();
+      const scope = await view.locator("[data-confirm-subject-output]").textContent();
+      assert.match(scope, /2 个账号/);
+      assert.match(scope, /#1 前端测试账号/);
+      assert.match(scope, /#3 工作账号/);
+      assert.ok(!scope.includes("备用账号"));
+      await accept.click();
+      await view.locator("#batch-progress p").waitFor();
+      assert.equal(state.requests.length, 1);
+      assert.equal(state.requests[0].path, "/accounts/selected/trigger");
+      const payload = new URLSearchParams(state.requests[0].body);
+      assert.deepEqual(payload.getAll("selected"), choices);
+      assert.equal(payload.get("csrf_token"), state.requests[0].headers["x-csrf-token"]);
+      assert.equal(payload.get("request_id"), operation);
+      assert.notEqual(await trigger.locator('[name="request_id"]').inputValue(), operation);
+      assert.equal(await count.textContent(), "已选 0 个");
+      for (const action of ["pause", "resume"]) {
+        await picks.nth(1).check();
+        await view.locator(`[data-selection-action="${action}"] button`).click();
+        await accept.click();
+        await view.waitForFunction(() => document.querySelector("[data-selected-count]").textContent === "已选 0 个");
+        assert.equal(state.requests.at(-1).path, "/accounts/selected/" + action);
+        assert.deepEqual(new URLSearchParams(state.requests.at(-1).body).getAll("selected"), [await picks.nth(1).inputValue()]);
+      }
+      await view.setViewportSize({width: 320, height: 640});
+      await all.check();
+      await submit.click();
+      await noHorizontalOverflow(view);
+      await view.locator("[data-confirm-cancel]").click();
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check("label filters restrict bulk edits and refresh their choices without widening filters", async () => {
+      const state = await setup({colorScheme: "dark", reducedMotion: "reduce"});
+      const view = state.page;
+      await ready(view, "/accounts?site_key=agentrouter");
+      const group = view.locator('[data-label-filter="group"]');
+      const tag = view.locator('[data-label-filter="tag"]');
+      const visible = view.locator('tr[data-account-row]:visible');
+      const form = view.locator('#organize-accounts');
+      const select = form.locator('select');
+      const value = form.locator('input[name="value"]');
+      await group.selectOption({label: '未分组'});
+      assert.equal(await visible.count(), 1);
+      assert.equal(await visible.first().getAttribute('id'), 'account-row-2');
+      await group.selectOption({label: '日常'});
+      await tag.selectOption({label: 'VIP'});
+      assert.equal(await visible.count(), 2);
+      await view.locator('[data-select-visible]').check();
+      await tag.selectOption({label: '月付'});
+      assert.equal(await visible.count(), 1);
+      assert.equal(await view.locator('[data-selected-count]').textContent(), '已选 1 个');
+      const expected = await visible.locator('[data-account-pick]').inputValue();
+      await view.locator('[data-toggle-organize]').click();
+      await select.selectOption('clear_tags');
+      assert.ok(await value.isDisabled() && !await value.isVisible());
+      await select.selectOption('move');
+      await value.fill('项目 A');
+      await view.screenshot({path: path.join(outputDir, 'account-labels.png'), fullPage: true});
+      await view.setViewportSize({width: 320, height: 660});
+      await noHorizontalOverflow(view);
+      await form.locator('button').click();
+      const summary = await view.locator('[data-confirm-subject-output]').textContent();
+      assert.match(summary, /移入分组：项目 A/);
+      assert.match(summary, /#3 工作账号/);
+      assert.ok(!summary.includes('备用账号'));
+      await value.evaluate(field => { field.value = '未核对'; });
+      await view.locator('[data-confirm-accept]').click();
+      assert.match(await view.locator('#flash').textContent(), /页面内容已变化/);
+      assert.equal(state.requests.length, 0);
+      // One filter pass per tbody swap, not another pass for each new row.
+      await view.evaluate(() => {
+        const tbody = document.getElementById('account-rows');
+        const query = tbody.querySelectorAll.bind(tbody);
+        window.tableScans = 0;
+        tbody.querySelectorAll = selector => {
+          if (selector === 'tr[data-account-row]') window.tableScans++;
+          return query(selector);
+        };
+      });
+      await value.fill('项目 A');
+      await form.locator('button').click();
+      await view.locator('[data-confirm-accept]').click();
+      await view.locator('#account-filter-empty').waitFor();
+      assert.equal(await visible.count(), 0);
+      assert.equal(state.requests.length, 1);
+      const body = new URLSearchParams(state.requests[0].body);
+      assert.equal(state.requests[0].path, '/accounts/selected/organize');
+      assert.equal(body.get('action'), 'move');
+      assert.equal(body.get('value'), '项目 A');
+      assert.deepEqual(body.getAll('selected'), [expected]);
+      assert.equal(body.get('csrf_token'), state.requests[0].headers['x-csrf-token']);
+      assert.ok(!await form.isVisible());
+      await view.waitForFunction(() => !document.querySelector('#account-rows.htmx-settling'));
+      assert.equal(await view.evaluate(() => window.tableScans), 1);
+      await group.selectOption({label: '项目 A'});
+      assert.equal(await visible.count(), 1);
+      assert.equal(await visible.first().getAttribute('id'), 'account-row-3');
+      assert.equal(await view.locator('[data-selected-count]').textContent(), '已选 0 个');
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check("public health check refreshes only the chosen status block", async () => {
+      const state = await setup({colorScheme: 'dark', reducedMotion: 'reduce'});
+      const view = state.page;
+      await ready(view, '/sites');
+      const block = view.locator('#site-health-agentrouter');
+      assert.match(await block.textContent(), /143 ms/);
+      assert.match(await view.locator('#site-health-anyrouter').textContent(), /连续异常 2 次/);
+      await view.locator('#site-health-frontend').evaluate(element => { element.dataset.keep = 'yes'; });
+      await block.locator('button').click();
+      await block.getByText('82 ms').waitFor();
+      assert.equal(await view.locator('#site-health-frontend').getAttribute('data-keep'), 'yes');
+      assert.equal(state.requests.length, 1);
+      const request = state.requests[0];
+      assert.equal(request.path, '/sites/agentrouter/health');
+      assert.deepEqual([...new URLSearchParams(request.body).keys()], ['csrf_token']);
+      assert.equal(new URLSearchParams(request.body).get('csrf_token'), request.headers['x-csrf-token']);
+      await view.screenshot({path: path.join(outputDir, 'site-health.png'), fullPage: true});
+      await view.setViewportSize({width: 320, height: 660});
+      await noHorizontalOverflow(view);
+      await noErrors(state);
+      await state.context.close();
     });
     await check("background load/poll swaps do not steal focus", async () => {
       await page.locator("[data-filter-search]").fill("前端");
@@ -543,7 +714,10 @@ async function main() {
       await modal.locator("[data-close-runtime-panel]").first().click();
       await modal.waitForFunction(() => !document.querySelector("[data-runtime-panel][open]"));
       const cardHeightAfter = await modal.locator("#site-list .site-card").first().evaluate(element => element.getBoundingClientRect().height);
-      assert.equal(cardHeightAfter, cardHeightBefore, "closing the modal must restore the card height");
+      // Chromium layout units are 1/64 CSS px. A transformed bounding rect can
+      // differ by a float ULP after focus restoration without a layout change.
+      assert.equal(Math.round(cardHeightAfter * 64), Math.round(cardHeightBefore * 64),
+        "closing the modal must restore the card height to the same layout unit");
       assert.equal(await modal.evaluate(() => document.activeElement.matches("[data-runtime-panel] > summary")), true);
       await modal.locator("[data-runtime-panel] > summary").first().click();
       await modal.locator('[data-runtime-panel][open] button[type="submit"]').click();
@@ -571,8 +745,128 @@ async function main() {
       assert.equal(await platform.evaluate(() => document.activeElement.dataset.platformTab), "telegram");
       assert.equal(await platform.locator('[data-platform-tab][tabindex="0"]').count(), 1);
       assert.equal(await platform.locator('[data-platform-panel="telegram"]').getAttribute("aria-labelledby"), "platform-tab-telegram");
+      const options = platform.locator('[data-platform-panel="telegram"] .digest-options');
+      assert.equal(await options.locator('[name="daily_mode"]').inputValue(), 'off');
+      await options.locator('[name="daily_mode"]').selectOption('only');
+      await options.locator('[name="daily_time"]').fill('22:35');
+      assert.equal(await options.locator('[name="daily_time"]').inputValue(), '22:35');
+      await platform.setViewportSize({width: 320, height: 700});
+      await options.scrollIntoViewIfNeeded();
+      await noHorizontalOverflow(platform);
+      assert.equal(platformState.requests.length, 0);
       await noErrors(platformState);
       await platformState.context.close();
+    });
+    await check('issue center deduplicates, filters, opens expiry details, and never posts', async () => {
+      const state = await setup({reducedMotion: 'reduce', colorScheme: 'dark'});
+      const view = state.page;
+      view.setDefaultTimeout(9000);
+      await ready(view, '/');
+      await view.locator('.sidebar-nav a[href="/issues"]').click();
+      await view.locator('.issue-list').waitFor();
+      assert.equal(await view.locator('[data-issue-account]').count(), 4);
+      const first = await view.locator('[data-issue-account]').first().innerText();
+      assert.match(first, /人工暂停/);
+      assert.match(first, /连续失败 3 次/);
+      assert.match(first, /Session 已到期/);
+      await view.mouse.move(0, 0);
+      await noHorizontalOverflow(view);
+      await view.screenshot({path: path.join(outputDir, 'issues.png'), fullPage: true});
+      await view.locator('.issue-filters a[href*="kind=expiring"]').click();
+      assert.equal(await view.locator('[data-issue-account]').count(), 2);
+      await view.locator('#issue-site select').selectOption('anyrouter');
+      await view.locator('#issue-site button').click();
+      await view.waitForURL(/issues\?kind=expiring&site_key=anyrouter/);
+      assert.equal(await view.locator('[data-issue-account]').count(), 1);
+      assert.equal(await view.locator('#issue-site select').inputValue(), 'anyrouter');
+      await view.setViewportSize({width: 320, height: 740});
+      await noHorizontalOverflow(view);
+      await view.screenshot({path: path.join(outputDir, 'issues-mobile.png'), fullPage: true});
+      await view.locator('.issue-actions a[href="/accounts/6/edit"]').click();
+      await view.locator('#account-editor .session-deadline').waitFor();
+      assert.match(await view.locator('#account-editor .session-deadline').innerText(), /Cookie 到期时间/);
+      await noHorizontalOverflow(view);
+      assert.equal(state.requests.length, 0);
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check('monthly report supports keyboard dates, filters and an actual CSV download', async () => {
+      const state = await setup({colorScheme: 'dark', reducedMotion: 'reduce', locale: 'zh-CN'});
+      const view = state.page;
+      view.setDefaultTimeout(9000);
+      await ready(view, '/');
+      await view.locator('.heading-actions a[href="/reports"]').click();
+      await view.locator('#report-filters').waitFor();
+      assert.equal(await view.locator('.ranking-list li').count(), 6);
+      assert.equal(await view.locator('.report-calendar label').count(), 31);
+      assert.equal(await view.locator('input[name="calendar-day"]:checked').inputValue(), '2026-12-12');
+      await view.mouse.move(0, 0);
+      await noHorizontalOverflow(view);
+      await view.screenshot({path: path.join(outputDir, 'reports.png'), fullPage: true});
+      await view.locator('label[for="day-2026-12-10"]').click();
+      assert.match(await view.locator('.day-detail:visible').innerText(), /失败 1/);
+      await view.keyboard.press('ArrowRight');
+      assert.match(await view.locator('.day-detail:visible').innerText(), /2026-12-11/);
+      await view.getByRole('link', {name: '上月', exact: true}).click();
+      await view.waitForURL(/month=2026-11/);
+      assert.equal(await view.locator('.report-calendar label').count(), 30);
+      await view.locator('#report-filters input[type="month"]').fill('2026-12');
+      await view.locator('#report-filters select').selectOption('agentrouter');
+      await view.locator('#report-filters button').click();
+      await view.waitForURL(/month=2026-12&site_key=agentrouter/);
+      assert.equal(await view.locator('.ranking-list li').count(), 3);
+      assert.equal(await view.locator('#report-export select').inputValue(), 'agentrouter');
+      await view.locator('#ranking-filters [name="dimension"]').selectOption('group');
+      await view.locator('#ranking-filters [name="order"]').selectOption('reliability');
+      await view.locator('#ranking-filters button').click();
+      await view.waitForURL(/dimension=group&order=reliability/);
+      assert.match(await view.locator('#rank-title').innerText(), /分组排行/);
+      for (const width of [1180, 1024, 768, 540, 390, 320]) {
+        await view.setViewportSize({width, height: 740});
+        await noHorizontalOverflow(view);
+      }
+      await view.evaluate(() => window.scrollTo(0, 0));
+      await view.screenshot({path: path.join(outputDir, 'reports-mobile.png'), fullPage: true});
+      await view.locator('#report-export [name="end"]').fill('2026-12-12');
+      const [download] = await Promise.all([view.waitForEvent('download'), view.locator('#report-export button').click()]);
+      assert.equal(download.suggestedFilename(), 'checkin-2026-12-01_2026-12-12.csv');
+      const csv = fs.readFileSync(await download.path(), 'utf8');
+      assert.match(csv, /业务日期/);
+      assert.match(csv, /agentrouter/);
+      assert.doesNotMatch(csv, /anyrouter|offline-only|2026-11/);
+      assert.equal(state.requests.length, 0);
+      await noErrors(state);
+      await state.context.close();
+    });
+    await check('batch center filters, read-only live details, and mobile table', async () => {
+      const state = await setup({colorScheme: 'dark', reducedMotion: 'reduce'});
+      const view = state.page;
+      view.setDefaultTimeout(9000);
+      await ready(view, '/');
+      await view.locator('.sidebar-nav a[href="/batches"]').click();
+      await view.locator('#batch-history').waitFor();
+      assert.equal(await view.locator('#batch-history [data-batch-id]').count(), 4);
+      await view.mouse.move(0, 0);
+      await view.screenshot({path: path.join(outputDir, 'batches.png'), fullPage: true});
+      await view.locator('#batch-filters [name=status]').selectOption('completed');
+      await view.locator('#batch-filters [name=trigger]').selectOption('bot');
+      await view.locator('#batch-filters button[type="submit"]').click();
+      await view.waitForURL(/batches\?status=completed&trigger=bot/);
+      assert.equal(await view.locator('#batch-history [data-batch-id]').count(), 1);
+      assert.equal(await view.locator('#batch-history').getAttribute('hx-trigger'), null);
+      await view.locator('#batch-filters a').click();
+      await view.locator('[data-batch-id^="5a7e240c"] a').click();
+      await view.locator('#batch-detail').waitFor();
+      assert.equal(await view.locator('[data-batch-item]').count(), 5);
+      await view.locator('#batch-detail').evaluate(el => el.dataset.old = '1');
+      await view.setViewportSize({width: 320, height: 740});
+      await view.locator('#batch-detail[data-old]').waitFor({state: 'detached'});
+      await view.locator('#batch-detail').waitFor();
+      await noHorizontalOverflow(view);
+      await view.screenshot({path: path.join(outputDir, 'batch-detail-mobile.png'), fullPage: true});
+      assert.equal(state.requests.length, 0);
+      await noErrors(state);
+      await state.context.close();
     });
     await check("errors surface as a floating toast instead of pushing the page", async () => {
       const toastState = await setup({colorScheme: "dark"});
@@ -595,6 +889,38 @@ async function main() {
       await noErrors(toastState);
       await toastState.context.close();
     });
+    await check("local reward windows survive dashboard refresh; account scope survives reloads", async () => {
+      const state = await setup({reducedMotion: "reduce", colorScheme: "dark", viewport: {width: 1440, height: 1270}});
+      const view = state.page;
+      view.setDefaultTimeout(6000);
+      await ready(view, "/");
+      assert.equal(await view.locator(".trend-period:visible .trend-day").count(), 7);
+      await view.locator('label[for="trend-30"]').click();
+      assert.equal(await view.locator(".trend-period:visible .trend-day").count(), 30);
+      await view.locator(".period-30 .trend-day").last().focus();
+      assert.equal(await view.locator(".period-30 .trend-tip").last().evaluate(el => getComputedStyle(el).opacity), "1");
+      await view.locator("#dashboard-stats").evaluate(el => el.dataset.old = "1");
+      await view.getByRole("button", {name: "刷新统计"}).click();
+      await view.locator("#dashboard-stats[data-old]").waitFor({state: "detached"});
+      assert.equal(await view.locator("#trend-30").isChecked(), true);
+      await view.mouse.move(0, 0);
+      await view.screenshot({path: path.join(outputDir, "reward-trend.png"), fullPage: true});
+      await view.locator(".matrix-cell.is-ok").click();
+      await view.waitForURL(origin + "/accounts?today=success");
+      const scope = view.locator("#account-scope");
+      assert.equal(await scope.locator('[name="today"]').inputValue(), "success");
+      await scope.locator('[name="site_key"]').selectOption("agentrouter");
+      await view.waitForURL(/today=success&site_key=agentrouter/);
+      await scope.locator('[name="today"]').selectOption("not_run");
+      await view.locator("#account-rows td.empty").waitFor();
+      assert.equal(await view.locator("#account-rows [data-account-row]").count(), 0);
+      const refresh = view.waitForRequest(r => r.url().includes("/accounts?today=not_run&site_key=agentrouter"));
+      await view.getByRole("button", {name: "刷新列表"}).click();
+      await refresh;
+      assert.equal(state.requests.length, 0);
+      await noErrors(state);
+      await state.context.close();
+    });
     await check("dashboard hints and long rewards fit mobile and narrow desktop cards", async () => {
       const state = await setup({reducedMotion: "reduce"});
       for (const colorScheme of ["light", "dark"]) {
@@ -602,6 +928,17 @@ async function main() {
         for (const width of [320, 390, 681, 1101, 1440]) {
           await state.page.setViewportSize({width, height: 900});
           await ready(state.page, "/");
+          await state.page.locator('label[for="trend-30"]').click();
+          await noHorizontalOverflow(state.page);
+          if (width <= 680) {
+            const table = await state.page.locator('.two-col-wide > .panel').boundingBox();
+            const health = await state.page.locator('.health-panel').boundingBox();
+            assert.ok(health.y >= table.y + table.height, `dashboard panels stack at ${width}px`);
+          }
+          if (width === 320 && colorScheme === "dark") {
+            await state.page.evaluate(() => window.scrollTo(0, 0));
+            await state.page.screenshot({path: path.join(outputDir, "reward-narrow.png"), fullPage: true});
+          }
           await state.page.locator(".hint-trigger").click();
           const hint = await state.page.locator(".hint-popover").boundingBox();
           assert.ok(hint.x >= 0 && hint.x + hint.width <= width, `hint fits ${colorScheme}/${width}`);
@@ -679,6 +1016,8 @@ async function main() {
       assert.equal(await noJs.page.locator('form[data-reset-on-success] .auth-select-fallback').isVisible(), true);
       assert.equal(await noJs.page.locator('form[data-reset-on-success] .auth-tabs').isVisible(), false);
       assert.equal(await noJs.page.locator('[data-theme-control]').isVisible(), false);
+      assert.ok(!await noJs.page.locator("#account-selection").isVisible());
+      assert.ok(!await noJs.page.locator("[data-account-pick]").isVisible());
       assert.equal(await bodyColour(noJs.page), "rgb(11, 15, 20)");
       assert.equal(noJs.requests.length, 0);
       await noJs.page.goto(origin + "/accounts/1/edit");

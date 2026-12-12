@@ -24,10 +24,20 @@ PUBLIC_MESSAGES = {
     "batch_capacity": "正在运行的批次已达上限，请等待现有任务完成。",
     "operation_scope_conflict": "该操作编号已用于其他请求，请刷新后重新操作。",
     "invalid_operation_id": "操作编号无效，请刷新页面后重新提交。",
+    "invalid_account_labels": "分组不超过 32 个字符；最多 8 个标签，每个不超过 24 个字符，请用逗号分隔。",
+    "invalid_label_action": "请选择整理方式并填写对应的分组或标签。移出分组、清空标签无需填写内容。",
+    "site_health_disabled": "已停用的站点不会发起检测。",
+    "site_health_changed": "检测期间站点配置已变化，未保存旧结果，请刷新后重试。",
+    "invalid_selection": "请选择 1 至 100 个不同的账号，不能提交空选择。",
+    "selection_changed": "所选账号或站点已变化，本次未执行。请刷新列表并重新选择。",
     "builtin_site_protected": "内置站点不能删除或替换；请使用运行设置调整代理或启停。",
     "site_has_accounts": "站点仍有关联账号，请先迁移或删除账号再删除站点。",
     "site_has_history": "站点仍有历史运行证据，不能删除；请停用以保留奖励和时区归属。",
     "invalid_history_query": "历史查询参数无效，请选择合法状态和分页范围。",
+    "invalid_report": "请检查月份、站点和筛选条件。导出日期须按先后顺序填写，含首尾最多 366 天。",
+    "report_export_limit": "导出超过 10,000 个账号日，请缩短日期范围或选择单个站点后重试。",
+    "report_overflow": "奖励合计超过可显示范围，请缩小查询范围或检查历史奖励数据。",
+    "invalid_daily_digest": "请选择有效的日报模式和发送时间（北京时间，24 小时制）。",
 }
 
 

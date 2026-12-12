@@ -71,7 +71,7 @@ def frontend(tmp_path):
     engine.dispose()
 
 
-@pytest.mark.parametrize("path", ["/", "/accounts", "/sites", "/notifications", "/binding", "/accounts/1/history"])
+@pytest.mark.parametrize("path", ["/", "/accounts", "/issues", "/reports", "/sites", "/notifications", "/binding", "/accounts/1/history"])
 def test_full_pages_keep_strict_csp_and_versioned_local_assets(frontend, path):
     response = frontend.client.get(path)
     assert response.status_code == 200
@@ -161,7 +161,12 @@ def test_account_forms_preserve_csrf_operation_tokens_and_native_auth_fallback(f
             tokens.append(operation[0]["value"])
         if "hx-confirm" in form["attrs"]:
             assert form["attrs"].get("data-confirm-label")
-            assert form["attrs"].get("data-confirm-subject") == "前端测试账号"
+            if "data-selection-action" in form["attrs"]:
+                assert form["attrs"]["hx-include"] == "#account-rows tr:not([hidden]) [data-account-pick]:checked"
+            elif form["attrs"]["action"] == "/accounts/trigger-all":
+                assert "不受勾选或筛选影响" in form["attrs"]["hx-confirm"]
+            else:
+                assert form["attrs"].get("data-confirm-subject") == "前端测试账号"
     assert len(tokens) == len(set(tokens)) and len(tokens) >= 2
     auth = elements.select("select", name="auth_type")
     assert len(auth) == 1 and "disabled" not in auth[0] and "aria-hidden" not in auth[0]
@@ -201,7 +206,29 @@ def test_frontend_browser_smoke(frontend, tmp_path):
     assert node is not None, "The opt-in browser smoke needs Node.js"
     frontend.services.site_service.upsert_custom_site(
         key="frontend", name="前端测试站点", kind="newapi", base_url="https://frontend.example")
-    paths = ["/", "/accounts", "/sites", "/notifications", "/binding", "/accounts/1/edit",
+    from datetime import UTC, datetime, timedelta
+    from checkin_app.infra.models import RunLogModel
+
+    now = datetime(2026, 12, 12, 4, tzinfo=UTC)
+    # The site cards render real templates, but only synthetic local observations.
+    live_site = dict(status='ok', http_status=200, latency_ms=143, checked_at=now,
+                     last_success_at=now, quota_mismatch=False, stale=False, consecutive_failures=0)
+    site_results = {'agentrouter': live_site, 'anyrouter': dict(live_site, status='upstream_error',
+                    http_status=503, latency_ms=629, consecutive_failures=2, last_success_at=now - timedelta(hours=2))}
+    frontend.services.site_health = SimpleNamespace(list_results=lambda: site_results,
+                                                     check=AsyncMock(return_value=dict(live_site, latency_ms=82)))
+    frontend.accounts.clock = frontend.services.checkin_service.clock = lambda: now
+    with frontend.accounts.session_factory() as session:
+        for days in range(30):
+            if days in {2, 10}:
+                continue
+            reward = None if days in {3, 18} else (days * 7 + 11) % 19
+            session.add(RunLogModel(account_id=frontend.account["id"], site_key="agentrouter", status="success",
+                                    started_at=now - timedelta(days=days), reward=reward or 0,
+                                    evidence={"reward_confirmed": reward}))
+        session.commit()
+    paths = ["/", "/accounts", "/accounts?today=success", "/accounts?today=not_run&site_key=agentrouter",
+             "/sites", "/notifications", "/binding", "/accounts/1/edit",
              "/accounts/1/history", "/sites/frontend/edit"]
     fixtures = {}
     for group, headers in (("pages", {}), ("fragments", {"HX-Request": "true"})):
@@ -211,6 +238,96 @@ def test_frontend_browser_smoke(frontend, tmp_path):
             assert response.status_code == 200, path
             fixtures[group][path] = {"status": response.status_code, "headers": dict(response.headers),
                                      "body": response.text}
+    checked = frontend.client.post('/sites/agentrouter/health', headers={
+        'HX-Request': 'true', 'X-CSRF-Token': frontend.client.cookies['checkin_csrf']})
+    assert checked.status_code == 200
+    fixtures['checked'] = checked.text
+    frontend.accounts.update_account(1, group_name='日常', tags='VIP, 主力')
+    for name, enabled in (("备用账号", False), ("工作账号", True)):
+        frontend.accounts.create_account(name=name, enabled=enabled, site_key="agentrouter",
+                                         group_name='日常' if enabled else '', tags='vip, 月付' if enabled else '',
+                                         credentials={"auth_type": "access_token", "access_token": "local-smoke-account"})
+    for group, headers in (("pages", {}), ("fragments", {"HX-Request": "true"})):
+        path = "/accounts?site_key=agentrouter"
+        response = frontend.client.get(path, headers=headers)
+        assert response.status_code == 200
+        fixtures[group][path] = {"status": 200, "headers": dict(response.headers), "body": response.text}
+    frontend.accounts.organize_selected([frontend.accounts.get_account(3)['selection_token']],
+                                        action='move', value='项目 A')
+    organized = frontend.client.get('/accounts?site_key=agentrouter', headers={'HX-Request': 'true'})
+    assert organized.status_code == 200
+    fixtures['organized'] = organized.text
+    # Render the task center separately: do not perturb the existing account
+    # page fixtures with an active receipt or a polling placeholder.
+    from checkin_app.infra.batches import BatchItemModel, BatchRunModel
+    live = '5a7e240c' + '0' * 24
+    with frontend.accounts.session_factory() as session:
+        for i, state in enumerate(('running', 'completed', 'interrupted', 'completed')):
+            job_id = live if i == 0 else f'{i * 123456789:08x}' + '1' * 24
+            created = now - timedelta(hours=i + 1)
+            session.add(BatchRunModel(id=job_id, request_key=f'smoke-key-{i}', status=state,
+                                      trigger='bot' if i in (1, 2) else 'manual', created_at=created,
+                                      finished_at=None if not i else created + timedelta(seconds=31),
+                                      scope={'site_key': 'agentrouter'} if i == 1 else {}))
+            session.flush()
+            for j, outcome in enumerate(('already', 'success', 'unverified', 'failed', state if state != 'completed' else 'success')):
+                done = outcome not in ('running', 'interrupted')
+                reward = 5 if outcome == 'success' else 0
+                session.add(BatchItemModel(batch_id=job_id, account_id=j + 1, site_key='agentrouter',
+                                           status='completed' if done else outcome, started_at=created,
+                                           finished_at=created + timedelta(seconds=6 * j) if done else None,
+                                           result={'status': outcome, 'reward': reward,
+                                                   'reward_known': outcome in ('success', 'already')} if done else None))
+        session.commit()
+    for url in ('/batches', '/batches?status=completed&trigger=bot', f'/batches/{live}/detail'):
+        for group, headers in (('pages', {}), ('fragments', {'HX-Request': 'true'})):
+            response = frontend.client.get(url, headers=headers)
+            assert response.status_code == 200, url
+            fixtures[group][url] = {'status': 200, 'headers': dict(response.headers), 'body': response.text}
+    # Isolate synthetic issue rows from the earlier account and batch fixtures.
+    from checkin_app.infra.models import AccountModel
+    for name, site, hours, group in [('项目主账号', 'anyrouter', -5, '日常'), ('运营账号', 'frontend', None, '协作'),
+                                     ('备用账号', 'anyrouter', 36, '日常'), ('工作会话', 'frontend', 72, '协作')]:
+        frontend.accounts.create_account(name=name, site_key=site, group_name=group,
+            credentials={'auth_type': 'session', 'cookies': {'session': 'offline-only'},
+                         'cookie_attributes': {'session': {'expires': (now + timedelta(hours=hours)).timestamp()}
+                                               if hours else {}}})
+    with frontend.accounts.session_factory() as session:
+        held = session.get(AccountModel, 4)
+        held.manual_hold, held.consecutive_failures, held.last_status = True, 3, 'failed'
+        held.last_run_at = now - timedelta(hours=1)
+        review = session.get(AccountModel, 5)
+        review.last_status, review.last_run_at = 'unverified', now - timedelta(minutes=10)
+        session.commit()
+    for url in ('/issues', '/issues?kind=expiring&site_key=', '/issues?kind=expiring&site_key=anyrouter',
+                '/issues?kind=unknown&site_key=anyrouter', '/accounts/6/edit'):
+        response = frontend.client.get(url)
+        assert response.status_code == 200, url
+        assert 'offline-only' not in response.text
+        fixtures['pages'][url] = {'status': 200, 'headers': dict(response.headers), 'body': response.text}
+    # Synthetic business days for comparing months, mixed-result days, and a
+    # site-scoped download. Never mutate the earlier browser fixtures.
+    with frontend.accounts.session_factory() as session:
+        for identifier, site in [(2, 'agentrouter'), (3, 'agentrouter'), (4, 'anyrouter'), (5, 'frontend'), (6, 'anyrouter')]:
+            for ago in range(18):
+                when = now - timedelta(days=ago)
+                if ago in {2, 10} and identifier != 6:
+                    continue
+                status = ('failed' if ago == 2 or (identifier + ago) % 9 == 0 else
+                          'unverified' if (identifier + ago) % 11 == 0 else 'success')
+                reward = round(0.75 * ((ago + 3) * identifier % 16), 2) if status == 'success' else None
+                session.add(RunLogModel(account_id=identifier, site_key=site, status=status, started_at=when,
+                                        business_date=when.date().isoformat(), reward=reward or 0,
+                                        evidence={'reward_confirmed': reward}))
+        session.commit()
+    for url in ('/reports', '/reports?month=2026-11&site_key=&dimension=account&order=reward',
+                '/reports?month=2026-12&site_key=agentrouter&dimension=account&order=reward',
+                '/reports?month=2026-12&site_key=agentrouter&dimension=group&order=reliability',
+                '/reports/export.csv?start=2026-12-01&end=2026-12-12&site_key=agentrouter'):
+        response = frontend.client.get(url)
+        assert response.status_code == 200, url
+        assert 'offline-only' not in response.text
+        fixtures['pages'][url] = {'status': 200, 'headers': dict(response.headers), 'body': response.text}
     fixture_file = tmp_path / "browser-fixtures.json"
     fixture_file.write_text(json.dumps(fixtures, ensure_ascii=False), encoding="utf-8")
     screenshots = Path(os.environ.get("CHECKIN_BROWSER_OUTPUT_DIR", str(tmp_path / "screenshots")))

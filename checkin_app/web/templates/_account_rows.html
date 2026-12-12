@@ -7,6 +7,6 @@
   {% include '_account_row.html' %}
 {% else %}
   <tr>
-    <td colspan="5" class="empty">暂无账号。点击上方“添加账号”或展开表单开始配置。</td>
+    <td colspan="5" class="empty">{% if selected_today or selected_site %}没有匹配当前筛选条件的账号。<a href="/accounts">查看全部账号</a>{% else %}暂无账号。点击上方“添加账号”或展开表单开始配置。{% endif %}</td>
   </tr>
 {% endfor %}

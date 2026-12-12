@@ -1,0 +1,37 @@
+{% from '_form_macros.html' import form_tokens %}
+{% set labels = {'ok':'可达', 'timeout':'检测超时', 'network':'连接失败', 'tls_error':'TLS 异常',
+                 'forbidden':'拒绝访问', 'rate_limited':'请求受限', 'upstream_error':'服务端异常',
+                 'unexpected':'响应异常', 'waf_blocked':'访问受阻', 'waf_challenge':'需要验证'} %}
+<section class="site-health" id="site-health-{{ site.key }}" aria-label="{{ site.name }} 连通性">
+  <div class="site-health-head">
+    <div class="badge-row" role="status">
+      {% if not site.enabled %}
+        <span class="badge">已停用，不检测</span>
+      {% elif health %}
+        {% set tone = 'warn' if health.stale or health.quota_mismatch else ('ok' if health.status == 'ok' else 'danger') %}
+        <span class="badge {{ tone }}"><span class="badge-dot" aria-hidden="true"></span>{{ labels.get(health.status, '结果未知') }}</span>
+        {% if health.stale %}<span class="badge warn">结果已过期</span>{% endif %}
+        <span class="num">{{ health.latency_ms }} ms</span>
+        {% if health.http_status %}<small>HTTP {{ health.http_status }}</small>{% endif %}
+      {% else %}
+        <span class="badge">{{ '尚未检测' if health_available else '检测未配置' }}</span>
+      {% endif %}
+    </div>
+    {% if site.enabled and health_available %}
+      <form method="post" action="/sites/{{ site.key }}/health" hx-post="/sites/{{ site.key }}/health"
+            hx-target="#site-health-{{ site.key }}" hx-swap="outerHTML" hx-disabled-elt="find button" hx-sync="this:drop">
+        {{ form_tokens(csrf_token) }}
+        <button class="btn btn-sm btn-with-spinner" type="submit" aria-label="检测 {{ site.name }} 连通性">
+          <span class="btn-spinner" aria-hidden="true"></span><span>立即检测</span>
+        </button>
+      </form>
+    {% endif %}
+  </div>
+  {% if site.enabled and health %}
+    <small>上次检测 <time title="{{ health.checked_at|display_time('Asia/Shanghai') }}">{{ health.checked_at|display_schedule_time('Asia/Shanghai') }}</time> 北京时间</small>
+    {% if health.consecutive_failures %}
+      <small>连续异常 {{ health.consecutive_failures }} 次 · {% if health.last_success_at %}上次可达 {{ health.last_success_at|display_schedule_time('Asia/Shanghai') }}{% else %}尚无成功记录{% endif %}</small>
+    {% endif %}
+    {% if health.quota_mismatch %}<small class="health-warning">站点额度换算与本地配置不一致，请核对。</small>{% endif %}
+  {% endif %}
+</section>

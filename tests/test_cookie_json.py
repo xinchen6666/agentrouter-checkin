@@ -42,6 +42,8 @@ def test_simple_cookie_map_and_playwright_session_expiry():
     [{**COOKIE, "secure":"true"}], [{**COOKIE, "hostOnly":1}], [{**COOKIE, "name":"bad name"}],
     [{**COOKIE, "value":"line\nbreak"}], [{**COOKIE, "value":"a;b=c"}], [{**COOKIE, "path":"relative"}],
     [{**COOKIE, "expirationDate":float("inf")}], [{**COOKIE, "expirationDate":True}],
+    [{**COOKIE, "expirationDate":10**400}], [{**COOKIE, "expirationDate":1893456000000}],
+    [{**COOKIE, "expirationDate":-0.5}], [{**COOKIE, "expirationDate":float('nan')}],
     [{"name":"session", "value":123}], {"not_cookies":123}, "not json cookies", ["not an object"],
 ])
 def test_ambiguous_or_malformed_cookie_json_never_flattens_or_echoes_values(data):

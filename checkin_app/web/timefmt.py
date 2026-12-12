@@ -18,7 +18,7 @@ def display_time(value, timezone: str = "UTC") -> str:
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
         local = value.astimezone(ZoneInfo(timezone))
-    except (ValueError, TypeError, ZoneInfoNotFoundError):
+    except (ValueError, TypeError, OverflowError, ZoneInfoNotFoundError):
         return "时间未知（时区配置无效）"
     offset = local.strftime("%z")
     offset = offset[:3] + ":" + offset[3:]

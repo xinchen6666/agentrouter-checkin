@@ -15,10 +15,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, or_, update
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 
 from checkin_app.core.events import AsyncEventBus
 from checkin_app.core.scheduler import as_utc, get_account_site, next_run_time, site_today
+from checkin_app.core.session_expiry import freeze_cookie_lifetimes, session_expiry
 from checkin_app.infra.db import begin_immediate, session_factory as default_session_factory
 from checkin_app.infra.models import AccountModel, NotificationOutboxModel, RunLogModel
 from checkin_app.infra.secrets import SecretBox
@@ -153,7 +155,9 @@ class CheckinRunner:
         now = as_utc(self.clock())
         with self.session_factory() as session:
             begin_immediate(session)
-            for account in session.exec(select(AccountModel).where(AccountModel.claim_token != None)).all():
+            claimed = select(AccountModel).where(AccountModel.claim_token.is_not(None)).options(
+                defer(AccountModel.secret_cipher))
+            for account in session.exec(claimed).all():
                 if self._expired(account, now) and account.execution_phase != "claimed":
                     self._recover(session, account)
             session.commit()
@@ -329,12 +333,14 @@ class CheckinRunner:
             if raw is not None and updated_session is not None and updated_session.verified is True:
                 # D-03/D-10: only a verified rolling session replaces credentials;
                 # domain/path/secure attributes survive the encrypted round trip.
+                rolling = freeze_cookie_lifetimes(asdict(updated_session), finished)
                 saved = dict(raw)
                 saved.update(
-                    cookies=dict(updated_session.cookies), cookie_attributes=dict(updated_session.cookie_attributes),
-                    api_user=updated_session.api_user, session=asdict(updated_session), session_verified=True,
+                    cookies=rolling["cookies"], cookie_attributes=rolling["cookie_attributes"],
+                    api_user=updated_session.api_user, session=rolling, session_verified=True,
                 )
                 account.secret_cipher = self.secret_box.encrypt(saved)
+                account.session_expires_at = session_expiry(account.auth_type, saved)
                 account.session_created_at = updated_session.session_created_at
                 account.api_user = updated_session.api_user
             account.claim_token = account.claimed_at = account.running_until = None

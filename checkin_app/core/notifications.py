@@ -17,18 +17,19 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, update
 from sqlmodel import Session, select
 
+from checkin_app.core.digests import DEFAULT_TIME, digest_config
 from checkin_app.core.errors import SafeUserError
 from checkin_app.core.services import validate_proxy_url
 from checkin_app.infra.db import begin_immediate, session_factory as default_session_factory
-from checkin_app.infra.models import AppSettingModel, NotificationOutboxModel, NotifyChannelModel
+from checkin_app.infra.models import AppSettingModel, DailyDigestModel, NotificationOutboxModel, NotifyChannelModel
 from checkin_app.providers.session_codec import redact_url
 
 KINDS = frozenset({"feishu_hook", "feishu_app", "telegram"})
 STRATEGIES = frozenset({"always", "fail_only", "on_change"})
-_FAILURE_ERROR_CODES = frozenset({"delivery_failed", "no_enabled_channel", "channel_deleted"})
+_FAILURE_ERROR_CODES = frozenset({"delivery_failed", "no_enabled_channel", "channel_deleted", "digest_expired"})
 _MAX_WINDOW_HOURS = 24 * 365
 # Immutable startup seed identities are deliberately restricted to our three
 # channel types; unrelated application settings must never be rewritten here.
@@ -43,7 +44,7 @@ _PUBLIC_FIELDS = {
     "feishu_app": frozenset({"app_id", "chat_id", "open_id", "message_type"}),
     "telegram": frozenset({"chat_id"}),
 }
-_COMMON_FIELDS = frozenset({"name", "kind", "enabled", "strategy", "clear_fields", "expected_revision"})
+_COMMON_FIELDS = frozenset({"name", "kind", "enabled", "strategy", "clear_fields", "expected_revision", "daily_mode", "daily_time"})
 
 
 def _utc(value: datetime) -> datetime:
@@ -139,24 +140,16 @@ class NotificationService:
         # enforces the exact UTC cutoff below.
         cutoff_sql = cutoff - timedelta(hours=15)
         # Project only lightweight status/timestamp columns; never load payload or secrets.
-        effective_col = func.coalesce(
-            NotificationOutboxModel.last_attempt_at,
-            NotificationOutboxModel.sent_at,
-            NotificationOutboxModel.created_at,
-        )
-        stmt = select(
-            NotificationOutboxModel.id,
-            NotificationOutboxModel.channel_id,
-            NotificationOutboxModel.status,
-            NotificationOutboxModel.last_error,
-            NotificationOutboxModel.created_at,
-            NotificationOutboxModel.sent_at,
-            NotificationOutboxModel.next_retry_at,
-            NotificationOutboxModel.last_attempt_at,
-        ).where(or_(NotificationOutboxModel.status == "pending", effective_col >= cutoff_sql))
-        if channel_id is not None:
-            stmt = stmt.where(NotificationOutboxModel.channel_id == channel_id)
-        rows = session.exec(stmt).all()
+        def statuses(model):
+            effective = func.coalesce(model.last_attempt_at, model.sent_at, model.created_at)
+            query = select(model.id, model.channel_id, model.status, model.last_error, model.created_at,
+                           model.sent_at, model.next_retry_at, model.last_attempt_at).where(
+                               or_(model.status == "pending", effective >= cutoff_sql))
+            if channel_id is not None:
+                query = query.where(model.channel_id == channel_id)
+            return query
+
+        rows = session.execute(statuses(NotificationOutboxModel).union_all(statuses(DailyDigestModel)))
 
         summary: dict[str, Any] = {
             "sent": 0,
@@ -256,6 +249,8 @@ class NotificationService:
                 pass
         return {"id": channel.id, "name": channel.name, "kind": channel.kind, "enabled": channel.enabled,
                 "strategy": channel.strategy, "config": config, "has_secret": has_secret,
+                "daily_mode": channel.config.get("daily_mode", "off"),
+                "daily_time": channel.config.get("daily_time", DEFAULT_TIME),
                 "proxy_url": proxy, "credentials_readable": readable, "revision": _revision(channel),
                 "managed_by": channel.config.get("managed_by", "env" if channel.name.startswith("env:") else "legacy"),
                 "delivery": dict(delivery) if delivery is not None else _empty_channel_delivery()}
@@ -288,6 +283,7 @@ class NotificationService:
             channel.name = name
         if not channel.name:
             channel.name = {"feishu_hook": "飞书群机器人", "feishu_app": "飞书应用", "telegram": "Telegram"}[kind]
+        was_enabled = channel.enabled
         if "enabled" in values:
             if not isinstance(values["enabled"], bool):
                 raise SafeUserError("invalid_enabled", "Enabled must be a boolean")
@@ -352,6 +348,7 @@ class NotificationService:
                                 or any(not public.get(key) for key in required_public)
                                 or (kind == "feishu_app" and not (public.get("chat_id") or public.get("open_id")))):
             raise SafeUserError("incomplete_configuration", "Enabled notification channel requires credentials and target")
+        public.update(digest_config(channel.config, values, _utc(self.clock()), reactivate=not was_enabled))
         public["managed_by"] = "web"
         channel.config = public
         try:
@@ -383,7 +380,18 @@ class NotificationService:
             expected = values.get("expected_revision")
             if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected) or not hmac.compare_digest(expected, _revision(channel))):
                 raise SafeUserError("revision_conflict", "Notification channel changed; reload before editing")
+            before = channel.config
             self._apply(channel, values, create=False)
+            # Never forward an old aggregate to an edited destination. Cancel
+            # queued retries transactionally even if the channel is re-enabled
+            # before the next dispatcher tick. Do not release today's slot.
+            target_changed = any(before.get(k) != channel.config.get(k) for k in ("app_id", "open_id", "chat_id"))
+            if (not channel.enabled or "daily_mode" not in channel.config or target_changed
+                    or values.get("webhook_url") or values.get("token")):
+                now = _utc(self.clock())
+                session.execute(update(DailyDigestModel).where(
+                    DailyDigestModel.channel_id == channel_id, DailyDigestModel.status == "pending",
+                ).values(status="sent", last_error="policy_suppressed", last_attempt_at=now, sent_at=now, next_retry_at=None))
             session.add(channel)
             session.commit()
             session.refresh(channel)
@@ -407,13 +415,10 @@ class NotificationService:
                     seed.value = {"channel_id": None, "suppressed": True}
                     seed.updated_at = now
                     session.add(seed)
-            for row in session.exec(select(NotificationOutboxModel).where(NotificationOutboxModel.channel_id == channel_id)).all():
-                row.channel_id = None
-                if row.status == "pending":
-                    row.status, row.last_error, row.next_retry_at = "failed", "channel_deleted", None
-                    row.last_attempt_at = now
-                session.add(row)
-            session.flush()
+            for model in (NotificationOutboxModel, DailyDigestModel):
+                session.execute(update(model).where(model.channel_id == channel_id, model.status == "pending").values(
+                    status="failed", last_error="channel_deleted", next_retry_at=None, last_attempt_at=now))
+                session.execute(update(model).where(model.channel_id == channel_id).values(channel_id=None))
             session.delete(channel)
             session.commit()
 

@@ -1,0 +1,144 @@
+{% extends 'base.html' %}
+{% from '_batch_macros.html' import pager %}
+{% set r = report %}
+{% set scope = '&site_key=' ~ (r.site_key|urlencode) ~ '&dimension=' ~ r.dimension ~ '&order=' ~ r.order %}
+{% set dimensions = {'account': '账号', 'site': '站点', 'group': '分组'} %}
+{% macro rate(success, days) -%}
+  {{ ('%.1f%%'|format(100 * success / days)) if days else '—' }}
+{%- endmacro %}
+{% macro money(item) -%}
+  {% if item.known %}${{ '%.2f'|format(item.reward) }}{% elif item.days %}未确认{% else %}暂无记录{% endif %}
+{%- endmacro %}
+{% macro site_picker() -%}
+  <select name="site_key" aria-label="站点">
+    <option value="">全部站点</option>
+    {% for site in r.sites %}<option value="{{ site.key }}"{% if site.key == r.site_key %} selected{% endif %}>{{ site.name }}</option>{% endfor %}
+  </select>
+{%- endmacro %}
+{% block title %}{{ r.month }} 收益报表 · 签到管理{% endblock %}
+{% block mobile_title %}收益报表{% endblock %}
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <h1>收益报表</h1>
+      <p class="muted">按站点当地业务日统计。只合计已确认奖励，进行中的月份不做整月估算。</p>
+    </div>
+    <form class="report-scope" id="report-filters" action="/reports" method="get">
+      <input type="month" name="month" value="{{ r.month }}" min="1970-01" max="9998-12" required aria-label="报表月份">
+      {{ site_picker() }}
+      <input type="hidden" name="dimension" value="{{ r.dimension }}">
+      <input type="hidden" name="order" value="{{ r.order }}">
+      <button type="submit" class="btn btn-primary">查看</button>
+    </form>
+  </div>
+  <div class="report-stats">
+    <div class="panel">
+      <span>{{ r.month }} 已确认奖励</span>
+      <div class="report-value"><strong class="num">{{ money(r.current) }}</strong>
+        <small>环比 {% if change %}<b class="delta-pill {{ 'is-neg' if change.startswith('-') else 'is-pos' }}">{{ change }}</b>{% else %}—{% endif %}</small>
+      </div>
+      <small>已确认 {{ r.current.known }} · 未确认 {{ r.current.unknown }} 个账号日</small>
+    </div>
+    <div class="panel">
+      <span>{{ r.previous_month or '上月' }} 已确认奖励</span>
+      <strong class="num">{{ money(r.previous) }}</strong>
+      <small>已确认 {{ r.previous.known }} · 未确认 {{ r.previous.unknown }} 个账号日</small>
+    </div>
+    {% for label, data in [('当月成功率', r.current), ('累计成功率', r.lifetime)] %}
+      <div class="panel">
+        <span>{{ label }}</span><strong class="num">{{ rate(data.success, data.days) }}</strong>
+        <small>{{ data.success }} / {{ data.days }} 个账号日 · {{ '尝试 ' ~ data.attempts ~ ' 次' if loop.first else '截至所选月末' }}</small>
+      </div>
+    {% endfor %}
+  </div>
+  <div class="report-layout">
+    <div>
+      <section class="panel" aria-labelledby="calendar-title">
+        <div class="section-heading">
+          <h2 id="calendar-title">签到日历 · {{ r.month }}</h2>
+          <div class="heading-actions">
+            {% if r.previous_month %}<a class="btn btn-sm" href="/reports?month={{ r.previous_month }}{{ scope }}">上月</a>{% endif %}
+            <a class="btn btn-sm btn-ghost" href="/reports?month={{ scope }}">本月</a>
+            {% if r.next_month %}<a class="btn btn-sm" href="/reports?month={{ r.next_month }}{{ scope }}">下月</a>{% endif %}
+          </div>
+        </div>
+        <div class="report-calendar num" role="radiogroup" aria-label="选择业务日查看统计">
+          {% for weekday in '一二三四五六日' %}<span aria-hidden="true">{{ weekday }}</span>{% endfor %}
+          {% for i in range(offset) %}<span aria-hidden="true"></span>{% endfor %}
+          {% for day in r.days %}
+            {% set tone = 'none' if not day.days else 'all' if day.success == day.days else 'some' if day.success else 'miss' %}
+            <input type="radio" class="sr-only" name="calendar-day" id="day-{{ day.day }}" value="{{ day.day }}"{% if day.day == selected %} checked{% endif %}
+                   aria-label="{{ day.day }}，{% if day.days %}成功 {{ day.success }} / {{ day.days }}，奖励 {{ money(day) }}{% else %}暂无记录{% endif %}" aria-describedby="detail-{{ day.day }}">
+            <label class="heat-{{ tone }}" for="day-{{ day.day }}">
+              {{ loop.index }}<small>{% if day.days %}{{ day.success }}/{{ day.days }}{% else %}—{% endif %}</small>
+            </label>
+            <div class="day-detail" id="detail-{{ day.day }}">
+              <div><b>{{ day.day }}</b><strong>{{ money(day) }}</strong></div>
+              {% if day.days %}
+                {% set other = day.days - day.success - day.failed - day.unverified - day.manual_required %}
+                <span>
+                  <span>成功 / 已签 {{ day.success }}</span><span>失败 {{ day.failed }}</span>
+                  <span>待核验 {{ day.unverified }}</span><span>需人工 {{ day.manual_required }}</span>
+                  {% if other %}<span>其他 {{ other }}</span>{% endif %}
+                </span>
+                <span><span>尝试 {{ day.attempts }} 次</span><span>{{ day.unknown }} 个账号日金额未确认</span></span>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+        <div class="heat-key"><span class="heat-all">全部成功</span><span class="heat-some">部分成功</span><span class="heat-miss">无成功</span><span class="heat-none">无记录</span></div>
+        <small>选择日期查看详情。格内为成功账号数 / 有记录账号数。</small>
+      </section>
+      <section class="panel report-download" aria-labelledby="export-title">
+        <div class="section-heading"><h2 id="export-title">导出 CSV</h2><small>每个账号每天一行，按站点分开</small></div>
+        <form action="/reports/export.csv" method="get" id="report-export">
+          <label>开始日期<input name="start" type="date" value="{{ r.start }}" required></label>
+          <label>结束日期<input name="end" type="date" value="{{ r.end }}" required></label>
+          {{ site_picker() }}
+          <button class="btn btn-primary" type="submit">下载明细</button>
+        </form>
+        <small>含首尾，最多 366 天、10,000 行。包含账号名和分组，请妥善保管。未确认金额留空。</small>
+      </section>
+    </div>
+    <section class="panel report-ranking" id="ranking" aria-labelledby="rank-title">
+      <div class="section-heading">
+        <h2 id="rank-title">{{ dimensions[r.dimension] }}排行 <small>共 {{ r.total }} 项</small></h2>
+        <form class="report-scope" action="/reports#ranking" method="get" id="ranking-filters">
+          <input type="hidden" name="month" value="{{ r.month }}">
+          <input type="hidden" name="site_key" value="{{ r.site_key }}">
+          <select name="dimension" aria-label="排行维度">
+            {% for key, value in dimensions.items() %}<option value="{{ key }}"{% if r.dimension == key %} selected{% endif %}>按{{ value }}</option>{% endfor %}
+          </select>
+          <select name="order" aria-label="排序方式">
+            <option value="reward"{% if r.order == 'reward' %} selected{% endif %}>当月奖励从高到低</option>
+            <option value="reliability"{% if r.order == 'reliability' %} selected{% endif %}>累计成功率从低到高</option>
+          </select>
+          <button class="btn btn-sm" type="submit">排序</button>
+        </form>
+      </div>
+      {% if r.rankings %}
+        <ol class="ranking-list" start="{{ (r.page - 1) * page_size + 1 }}">
+          {% for row in r.rankings %}
+            <li>
+              <div class="rank-name">
+                <span class="num">{{ (r.page - 1) * page_size + loop.index }}</span>
+                <div><strong>{{ row.name or ('未分组' if r.dimension == 'group' else '未命名') }}</strong>
+                  {% if r.dimension == 'account' %}<small>#{{ row.account_id }} · {{ row.site_name }} · {{ row.group_name or '未分组' }}</small>{% endif %}
+                </div>
+              </div>
+              <div><small>当月奖励</small><b class="num">{{ money(row) }}</b>{% if row.unknown %}<small>未确认 {{ row.unknown }} 个账号日</small>{% endif %}</div>
+              <div><small>当月成功率</small><b class="num">{{ rate(row.success, row.days) }}</b><small>{{ row.success }} / {{ row.days }}</small></div>
+              <div><small>累计成功率</small><b class="num">{{ rate(row.lifetime_success, row.lifetime_days) }}</b><small>{{ row.lifetime_success }} / {{ row.lifetime_days }}</small></div>
+            </li>
+          {% endfor %}
+        </ol>
+        {{ pager(r, '/reports?month=' ~ r.month ~ scope ~ '&page=', '收益排行') }}
+      {% else %}<p class="empty">所选月份和站点暂无签到记录。</p>{% endif %}
+      <div class="report-help">
+        <b>统计口径</b>
+        <p>每个账号在一个站点有记录的一天，计为一个账号日。成功率按每日最后一次结果计算，成功和已签都算成功。未运行的日期不算失败。</p>
+        <p>排行只列当月有记录的项目，按当前分组汇总。环比比较两个月的已确认奖励，上月为零或任一月没有确认金额时不计算。</p>
+      </div>
+    </section>
+  </div>
+{% endblock %}

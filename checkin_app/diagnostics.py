@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from checkin_app import __version__
-from checkin_app.infra.migrations import SCHEMA_VERSION
+from checkin_app.infra.migrations import SCHEMA_VERSION, supported_schema
 from checkin_app.infra.secrets import SecretBox
 from checkin_app.providers.types import BUILTIN_SITES, SiteSpec
 from checkin_app.web.settings import WebSettings
@@ -250,6 +250,8 @@ def _database_check(path: Path | None) -> tuple[Check, dict[str, Any]]:
         meta = {"path": str(path), "schema_version": version, **counts}
         if version is None:
             return Check("database", "warn", f"{path} 尚未初始化（缺少 schema_version），启动应用后自动迁移"), meta
+        if not supported_schema(version):
+            return Check('database', 'fail', f'数据库版本过新或无法识别（当前代码为 schema {SCHEMA_VERSION}），请使用匹配的程序和备份，不要降级启动'), {}
         detail = (
             f"{path}（schema {version}，账号 {counts.get('accounts', 0)}，"
             f"站点 {counts.get('sites', 0)}，运行记录 {counts.get('run_logs', 0)}）"

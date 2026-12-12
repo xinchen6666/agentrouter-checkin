@@ -28,7 +28,7 @@ HTMX_SHA256 = "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717"
 
 def _services():
     return WebServices(SimpleNamespace(list_accounts=lambda: []),
-                       SimpleNamespace(list_batches=lambda: []),
+                       SimpleNamespace(list_batches=lambda limit=10: []),
                        SimpleNamespace(list_sites=lambda: []), SimpleNamespace())
 
 
@@ -226,6 +226,19 @@ def test_static_gzip_round_trip_and_identity_vary(assets, name):
     assert "content-encoding" not in identity.headers
     assert identity.content == content
     assert "accept-encoding" in _vary(identity)
+
+
+@pytest.mark.parametrize('size', [65536, 65537, 256 * 1024, 256 * 1024 + 1])
+def test_gzip_length_is_exact_at_chunk_boundaries_and_large_assets_stream(assets, size):
+    body = b'a' * size
+    (assets.root / 'static' / 'boundary.css').write_bytes(body)
+    with assets.client.stream('GET', assets.urls('boundary.css'), headers={'Accept-Encoding': 'gzip'}) as response:
+        raw = b''.join(response.iter_raw())
+        assert gzip.decompress(raw) == body
+        if size <= 256 * 1024:
+            assert response.headers['content-length'] == str(len(raw))
+        else:
+            assert 'content-length' not in response.headers
 
 
 @pytest.mark.parametrize("encoding", ["gzip;q=0", "br, gzip;q=0", "*;q=1, gzip;q=0", "gzip;q=invalid"])

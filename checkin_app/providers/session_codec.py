@@ -173,7 +173,9 @@ def parse_cookie_json(raw: str) -> tuple[dict[str, str], dict[str, dict[str, Any
         for source in ("expirationDate", "expires", "expiry", "expiration_date"):
             if source in item:
                 expiry = item[source]
-                if isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or not math.isfinite(expiry):
+                # Check the Unix-second range before any conversion to float:
+                # a JSON integer may be too large even for math.isfinite().
+                if type(expiry) not in (int, float) or not (expiry == -1 or 0 <= expiry < 253402300800):
                     raise ValueError("Cookie JSON 过期时间无效")
                 if expiry >= 0:  # Playwright -1 denotes a session cookie.
                     attrs["expires"] = float(expiry)

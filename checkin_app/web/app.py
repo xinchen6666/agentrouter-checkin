@@ -11,6 +11,8 @@ import logging
 import re
 import secrets
 from contextlib import asynccontextmanager
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
@@ -23,6 +25,9 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from checkin_app.core.errors import SafeUserError
+from checkin_app.core.issues import IssueKind
+from checkin_app.core.reports import PAGE_SIZE as REPORT_PAGE_SIZE
+from checkin_app.core.selection import MAX_SELECTED
 from checkin_app.notify.formatter import status_label
 from checkin_app.providers.session_codec import parse_session_input
 from checkin_app.web import runtime as assembly
@@ -36,6 +41,8 @@ from checkin_app.web.timefmt import display_schedule_time, display_time
 
 _ROOT = Path(__file__).parent
 _CSRF_COOKIE = "checkin_csrf"
+TodayFilter = Literal["", "success", "failed", "unverified", "manual_required", "not_run"]
+SiteFilter = Annotated[str, Query(max_length=64)]
 _LOG = logging.getLogger(__name__)
 
 
@@ -82,6 +89,7 @@ class CredentialInput(BaseModel):
 
 
 class CredentialReplaceInput(CredentialInput):
+    expected_selection: str = Field(default="", max_length=85)
     proxy_override: str = Field(default="", max_length=512, repr=False)
     clear_proxy: bool = False
 
@@ -92,14 +100,19 @@ class AccountInput(CredentialInput, ScheduleInput):
     cron_expr: str = Field(default="0 1 * * *", max_length=120)
     jitter_seconds: int = Field(default=1800, ge=0, le=86400)
     note: str = Field(default="", max_length=2000)
+    group_name: str = Field(default="", max_length=64)
+    tags: str = Field(default="", max_length=256)
     proxy_override: str = Field(default="", max_length=512, repr=False)
 
 
 class AccountEditInput(ScheduleInput):
+    expected_selection: str = Field(default="", max_length=85)
     name: str = Field(min_length=1, max_length=120)
     cron_expr: str = Field(max_length=120)
     jitter_seconds: int = Field(ge=0, le=86400)
     note: str = Field(default="", max_length=2000)
+    group_name: str = Field(default="", max_length=64)
+    tags: str = Field(default="", max_length=256)
     proxy_override: str = Field(default="", max_length=512, repr=False)
     clear_proxy: bool = False
 
@@ -120,6 +133,8 @@ class NotificationInput(BaseModel):
     kind: Literal["feishu_hook", "feishu_app", "telegram"]
     enabled: Literal["true", "false"] = "true"
     strategy: Literal["always", "fail_only", "on_change"] = "always"
+    daily_mode: Literal["off", "extra", "only"] | None = None
+    daily_time: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     app_id: str = Field(default="", max_length=256)
     chat_id: str = Field(default="", max_length=256)
     open_id: str = Field(default="", max_length=256)
@@ -138,6 +153,10 @@ class NotificationInput(BaseModel):
                   "telegram": ("chat_id", "token", "proxy_url")}[self.kind]
         result = {key: getattr(self, key) for key in ("name", "kind", "strategy", *fields)}
         result.update(enabled=self.enabled == "true", clear_fields=self.clear_fields)
+        if self.daily_mode is not None:
+            result["daily_mode"] = self.daily_mode
+        if self.daily_time is not None:
+            result["daily_time"] = self.daily_time
         if self.expected_revision:
             result["expected_revision"] = self.expected_revision
         return result
@@ -215,6 +234,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     templates.env.filters["display_time"] = display_time
     templates.env.filters["display_schedule_time"] = display_schedule_time
     templates.env.globals["request_id"] = lambda: secrets.token_hex(16)
+    templates.env.globals["selection_limit"] = MAX_SELECTED
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -510,11 +530,47 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     async def dashboard(request: Request):
         svc = get_services(request)
         stats = await _service(svc.checkin_service.get_stats)
-        attention = await _service(svc.account_service.list_attention_accounts, limit=8)
+        issues = await _service(svc.account_service.issue_summary)
         delivery = (await _service(svc.notification_service.get_delivery_summary)
                     if svc.notification_service is not None else None)
         return render(request, "_stats.html" if request.headers.get("hx-request") == "true" else "dashboard.html",
-                      stats=stats, attention_accounts=attention, delivery_summary=delivery)
+                      stats=stats, issues=issues, attention_accounts=issues['accounts'], delivery_summary=delivery)
+
+    @app.get("/reports", response_class=HTMLResponse)
+    async def reports(request: Request, month: Annotated[str, Query(max_length=7)] = "",
+                      site_key: SiteFilter = "", dimension: Literal["account", "site", "group"] = "account",
+                      order: Literal["reward", "reliability"] = "reward",
+                      page: Annotated[int, Query(ge=1, le=1_000_000)] = 1):
+        report = await _service(get_services(request).checkin_service.get_monthly_report,
+                                month=month, site_key=site_key, dimension=dimension, order=order, page=page)
+        current, previous = report["current"], report["previous"]
+        change = None
+        if current["known"] and previous["reward"] > 0:
+            ratio = Decimal(str(current["reward"])) / Decimal(str(previous["reward"]))
+            change = f"{(ratio - 1) * 100:+z.1f}%"
+        selected = next((day["day"] for day in reversed(report["days"]) if day["days"]), report["start"])
+        return render(request, "reports.html", report=report, change=change, selected=selected,
+                      offset=date.fromisoformat(report["start"]).weekday(), page_size=REPORT_PAGE_SIZE)
+
+    @app.get("/reports/export.csv", response_class=Response)
+    async def report_csv(request: Request, start: Annotated[str, Query(max_length=10)],
+                         end: Annotated[str, Query(max_length=10)], site_key: SiteFilter = ""):
+        # Don't turn a misspelled or duplicate site filter into an all-site download.
+        keys = [name for name, _ in request.query_params.multi_items()]
+        if len(keys) != len(set(keys)) or set(keys) - {"start", "end", "site_key"}:
+            raise WebError(422, "导出参数无效，请重新选择日期和站点。")
+        content = await _service(get_services(request).checkin_service.export_report_csv,
+                                 start=start, end=end, site_key=site_key)
+        return Response(content, media_type="text/csv", headers={
+            "Content-Disposition": f'attachment; filename="checkin-{start}_{end}.csv"',
+        })
+
+    @app.get("/issues", response_class=HTMLResponse)
+    async def issue_center(request: Request, kind: IssueKind = "", site_key: SiteFilter = "",
+                           page: Annotated[int, Query(ge=1, le=1_000_000)] = 1):
+        report = await _service(get_services(request).account_service.list_issues,
+                                kind=kind, site_key=site_key, page=page)
+        return render(request, "issues.html", report=report)
 
     async def account_context(request: Request, **extra):
         svc = get_services(request)
@@ -523,19 +579,31 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     async def account_row(request: Request, account: dict, message: str):
         return render(request, "_account_row.html", account=account, message=message)
 
+    async def account_rows(request: Request, site_key: str, today: TodayFilter):
+        filters = {}
+        if site_key.strip():
+            filters["site_key"] = site_key.strip()
+        if today:
+            filters["today"] = today
+        accounts = await _service(get_services(request).account_service.list_accounts, **filters)
+        return {"accounts": accounts, "selected_site": site_key.strip(), "selected_today": today}
+
     @app.get("/accounts", response_class=HTMLResponse)
-    async def accounts_page(request: Request, site_key: Annotated[str, Query(max_length=64)] = ""):
+    async def accounts_page(request: Request, site_key: SiteFilter = "", today: TodayFilter = ""):
         svc = get_services(request)
-        selected_site = site_key.strip() or None
-        accounts = await _service(svc.account_service.list_accounts, site_key=selected_site) if selected_site else await _service(svc.account_service.list_accounts)
+        fragment = request.headers.get("hx-request") == "true"
+        # Load rows AFTER the latest batch so a completed receipt already has
+        # up-to-date rows on first paint, without an immediate duplicate GET.
+        batches = [] if fragment else await _service(svc.checkin_service.list_batches, limit=1)
+        rows = await account_rows(request, site_key, today)
+        if fragment:
+            return render(request, "_account_rows.html", **rows)
         sites = await _service(svc.site_service.list_sites)
-        context = {"accounts": accounts, "sites": sites, "selected_site": selected_site or ""}
-        if request.headers.get("hx-request") != "true":
-            context["batches"] = await _service(svc.checkin_service.list_batches)
-        return render(request, "_account_rows.html" if request.headers.get("hx-request") == "true" else "accounts.html", **context)
+        return render(request, "accounts.html", sites=sites, batches=batches, **rows)
 
     @app.post("/accounts", response_class=HTMLResponse)
-    async def create_account(request: Request, form: Annotated[AccountInput, Form()]):
+    async def create_account(request: Request, form: Annotated[AccountInput, Form()],
+                             site_key: SiteFilter = "", today: TodayFilter = ""):
         await csrf(request)
         if "auth_type" not in await request.form():
             sites = await _service(get_services(request).site_service.list_sites)
@@ -546,11 +614,51 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         await _service(get_services(request).account_service.create_account, {
             "name": form.name, "site_key": form.site_key, "cron_expr": form.cron_expr,
             "jitter_seconds": form.jitter_seconds, "note": form.note,
+            **form.model_dump(include={"group_name", "tags"}, exclude_defaults=True),
             "proxy_override": form.proxy_override if form.proxy_override.strip() else None,
         }, credentials=credentials)
         if request.headers.get("hx-request") != "true":
             return RedirectResponse("/accounts", status_code=303)
-        return render(request, "_account_rows.html", **await account_context(request), notice="账号已创建。")
+        return render(request, "_account_rows.html", **await account_rows(request, site_key, today), notice="账号已创建。")
+
+    @app.post("/accounts/selected/organize", response_class=HTMLResponse)
+    async def organize_accounts(request: Request, selected: Annotated[list[str], Form()],
+                                action: Annotated[str, Form(max_length=16)],
+                                value: Annotated[str, Form(max_length=256)] = "",
+                                site_key: SiteFilter = "", today: TodayFilter = ""):
+        await csrf(request)
+        changed = await _service(get_services(request).account_service.organize_selected, selected,
+                                 action=action, value=value)
+        if request.headers.get("hx-request") != "true":
+            return RedirectResponse("/accounts", status_code=303)
+        return render(request, "_account_rows.html", **await account_rows(request, site_key, today),
+                      notice=f"已整理 {changed} 个账号的分组或标签，其余账号未变更。")
+
+    @app.post("/accounts/selected/{operation}", response_class=HTMLResponse)
+    async def selected_action(request: Request, operation: Literal["trigger", "pause", "resume"],
+                              selected: Annotated[list[str], Form()],
+                              request_id: Annotated[str, Form(max_length=128)] = "",
+                              site_key: SiteFilter = "", today: TodayFilter = ""):
+        await csrf(request)
+        # This endpoint never falls back to the all-accounts or site scope.
+        svc = get_services(request)
+        if operation == "trigger":
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
+                raise WebError(422, "请刷新页面获取操作编号；结果不明时不要盲目重发签到。")
+            batch = await _service(svc.checkin_service.submit_batch, selection=selected,
+                                   trigger="manual", request_id=request_id)
+            if request.headers.get("hx-request") != "true":
+                return RedirectResponse(f"/batches/{batch['id']}/detail", status_code=303)
+            return render(request, "_batch_status.html", status_code=202 if batch["status"] in ("queued", "running") else 200,
+                          headers={"Location": f"/batches/{batch['id']}"}, batch=batch, batch_oob=False,
+                          notice=f"已受理所选 {batch['total']} 个账号；暂停、停站和需人工处理的账号不执行。")
+        enabled = operation == "resume"
+        changed = await _service(svc.account_service.set_selected_enabled, selected, enabled=enabled)
+        if request.headers.get("hx-request") != "true":
+            return RedirectResponse("/accounts", status_code=303)
+        notice = (f"已为 {changed} 个账号恢复定时签到；人工暂停仍需单独解除。" if enabled else
+                  f"已暂停 {changed} 个账号的定时签到；已提交的签到不会撤回。")
+        return render(request, "_account_rows.html", **await account_rows(request, site_key, today), notice=notice)
 
     @app.post("/accounts/trigger-all", response_class=HTMLResponse)
     async def trigger_all(request: Request, site_key: Annotated[str, Form(max_length=64)] = "", request_id: Annotated[str, Form(max_length=128)] = ""):
@@ -564,6 +672,26 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         return render(request, "_batch_status.html", status_code=202 if batch["total"] else 200,
                       headers={"Location": f"/batches/{batch['id']}"},
                       notice=notice, batch=batch, batch_oob=False)
+
+    @app.get("/batches", response_class=HTMLResponse)
+    async def batch_history(request: Request, page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+                            status: Literal["", "queued", "running", "completed", "interrupted"] = "",
+                            trigger: Literal["", "manual", "bot", "cron", "catchup"] = ""):
+        history = await _service(get_services(request).checkin_service.list_batch_history,
+                                 page=page, status=status, trigger=trigger)
+        fragment = request.headers.get("hx-request") == "true"
+        return render(request, "_batch_history.html" if fragment else "batches.html", history=history)
+
+    @app.get("/batches/{job_id}/detail", response_class=HTMLResponse)
+    async def batch_detail(request: Request, job_id: str, page: Annotated[int, Query(ge=1, le=1_000_000)] = 1):
+        try:
+            detail = await _service(get_services(request).checkin_service.get_batch_detail, job_id, page=page)
+        except WebError as exc:
+            if exc.status == 404:
+                raise WebError(404, "未找到对应批次。") from None
+            raise
+        fragment = request.headers.get("hx-request") == "true"
+        return render(request, "_batch_detail.html" if fragment else "batches.html", detail=detail)
 
     @app.get("/batches/{job_id}", response_class=HTMLResponse)
     async def batch_status(request: Request, job_id: str):
@@ -587,21 +715,30 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     @app.post("/accounts/{account_id}", response_class=HTMLResponse)
     async def update_account(request: Request, account_id: int, form: Annotated[AccountEditInput, Form()]):
         await csrf(request)
-        values = form.model_dump(include={"name", "cron_expr", "jitter_seconds", "note"})
+        # Old clients omitting metadata must not erase it. An explicitly
+        # submitted empty field, on the other hand, clears that field.
+        posted = await request.form()
+        fields = {"name", "cron_expr", "jitter_seconds", "note"} | ({"group_name", "tags"} & posted.keys())
+        values = form.model_dump(include=fields)
+        guards = {"expected_selection": form.expected_selection} if "expected_selection" in posted else {}
         if form.clear_proxy:
             values["proxy_override"] = None
         elif form.proxy_override.strip():
             values["proxy_override"] = form.proxy_override
-        result = await _service(get_services(request).account_service.update_account, account_id, values)
+        result = await _service(get_services(request).account_service.update_account, account_id, values, **guards)
         return await account_row(request, result, "账号设置已保存。")
 
     @app.post("/accounts/{account_id}/credentials", response_class=HTMLResponse)
     async def credentials(request: Request, account_id: int, form: Annotated[CredentialReplaceInput, Form()]):
         await csrf(request)
         service = get_services(request).account_service
+        changes = {}
+        if "expected_selection" in await request.form():
+            changes["expected_selection"] = form.expected_selection
         if form.clear_proxy or form.proxy_override.strip():
-            result = await _service(service.update_account, account_id, credentials=form.credentials(),
-                                    proxy_override=None if form.clear_proxy else form.proxy_override)
+            changes["proxy_override"] = None if form.clear_proxy else form.proxy_override
+        if changes:
+            result = await _service(service.update_account, account_id, credentials=form.credentials(), **changes)
         else:
             result = await _service(service.set_credentials, account_id, form.credentials())
         return await account_row(request, result, "凭据已加密更新；如有人工暂停，请核查后显式解除。")
@@ -797,10 +934,32 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         await _service(get_services(request).admin_gate.delete_binding, binding_id)
         return await binding_list(request, "绑定已删除。")
 
+    async def site_context(request: Request) -> dict:
+        svc = get_services(request)
+        health = svc.site_health
+        return {"sites": await _service(svc.site_service.list_sites),
+                "health_results": await _service(health.list_results) if health is not None else {},
+                "health_available": health is not None,
+                "health_interval": (settings.site_health_interval_minutes if health is not None
+                                    and settings.background_tasks_enabled and settings.site_health_enabled else None)}
+
     @app.get("/sites", response_class=HTMLResponse)
     async def sites_page(request: Request):
-        sites = await _service(get_services(request).site_service.list_sites)
-        return render(request, "_sites.html" if request.headers.get("hx-request") == "true" else "sites.html", sites=sites)
+        return render(request, "_sites.html" if request.headers.get("hx-request") == "true" else "sites.html",
+                      **await site_context(request))
+
+    @app.post("/sites/{site_key}/health", response_class=HTMLResponse)
+    async def check_site_health(request: Request, site_key: str):
+        await csrf(request)
+        svc = get_services(request)
+        if svc.site_health is None:
+            raise WebError(503, "站点检测服务尚未就绪。")
+        site = await _service(svc.site_service.get_site, site_key)
+        result = await _service(svc.site_health.check, site_key)
+        if request.headers.get("hx-request") != "true":
+            return RedirectResponse("/sites", status_code=303)
+        # Refresh only the status block; do not discard other forms or drawers.
+        return render(request, "_site_health.html", site=site, health=result, health_available=True)
 
     @app.get("/sites/{site_key}/edit", response_class=HTMLResponse)
     async def edit_site(request: Request, site_key: str):
@@ -810,7 +969,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
             raise WebError(422, SafeUserError("builtin_site_protected").public_message)
         if request.headers.get("hx-request") == "true":
             return render(request, "_site_editor.html", site=site)
-        return render(request, "sites.html", sites=await _service(service.list_sites), editing=site)
+        return render(request, "sites.html", **await site_context(request), editing=site)
 
     async def site_values(request: Request, form: SiteInput) -> dict:
         values = form.model_dump(exclude={"backup_urls_text", "proxy_url", "clear_proxy"})
@@ -826,8 +985,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
     async def create_site(request: Request, form: Annotated[SiteInput, Form()]):
         await csrf(request)
         await _service(get_services(request).site_service.upsert_custom_site, await site_values(request, form))
-        sites = await _service(get_services(request).site_service.list_sites)
-        return render(request, "_sites.html", sites=sites, notice="站点配置已保存。")
+        return render(request, "_sites.html", **await site_context(request), notice="站点配置已保存。")
 
     @app.post("/sites/{site_key}", response_class=HTMLResponse)
     async def update_site(request: Request, site_key: str, form: Annotated[SiteInput, Form()]):
@@ -841,7 +999,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         # Only submitted UI fields are merged by the service; hidden protocol
         # paths, quota conversion, WAF flags and encrypted proxy remain intact.
         await _service(service.upsert_custom_site, await site_values(request, form))
-        return render(request, "_sites.html", sites=await _service(service.list_sites),
+        return render(request, "_sites.html", **await site_context(request),
                       notice="自定义站点已更新；未展示的协议字段和留空代理保持原值。", clear_site_editor=True)
 
     @app.post("/sites/{site_key}/delete", response_class=HTMLResponse)
@@ -849,7 +1007,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         await csrf(request)
         service = get_services(request).site_service
         await _service(service.delete_custom_site, site_key)
-        return render(request, "_sites.html", sites=await _service(service.list_sites),
+        return render(request, "_sites.html", **await site_context(request),
                       notice="无关联账号和历史记录的自定义站点已删除。", clear_site_editor=True)
 
     @app.post("/sites/{site_key}/runtime", response_class=HTMLResponse)
@@ -861,8 +1019,7 @@ def create_app(settings: WebSettings | None = None, *, services: WebServices | N
         elif form.proxy_url.strip():
             values["proxy_url"] = form.proxy_url
         await _service(get_services(request).site_service.update_site_runtime, site_key, values)
-        sites = await _service(get_services(request).site_service.list_sites)
-        return render(request, "_sites.html", sites=sites, notice="站点运行设置已保存。")
+        return render(request, "_sites.html", **await site_context(request), notice="站点运行设置已保存。")
 
     app.mount("/static", StaticAssets(asset_urls), name="static")
     return app

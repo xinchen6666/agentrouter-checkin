@@ -68,6 +68,27 @@ async def test_doctor_healthy_site_reports_ok(tmp_path):
     assert payload["sites"][0]["quota_per_unit"] == 500_000
 
 
+@pytest.mark.parametrize('marker', [999, 'malformed-private-marker', None])
+async def test_newer_or_invalid_schema_cannot_be_downgraded(tmp_path, marker):
+    from checkin_app.infra.migrations import MigrationError
+
+    settings, path, _, cipher = make_env(tmp_path)
+    engine = create_db_engine(path)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE app_settings SET value=? WHERE key='schema_version'", (marker,))
+        report = await run_doctor(settings, skip_network=True)
+        assert report.exit_code == 2 and '不要降级' in str(report.as_dict())
+        assert 'malformed-private-marker' not in str(report.as_dict())
+        with pytest.raises(MigrationError, match='Unsupported database schema'):
+            init_db(engine)
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SELECT value FROM app_settings WHERE key='schema_version'").one()[0] == marker
+            assert connection.exec_driver_sql('SELECT secret_cipher FROM accounts').scalar_one() == cipher
+    finally:
+        engine.dispose()
+
+
 async def test_doctor_flags_quota_unit_drift(tmp_path):
     settings, *_ = make_env(tmp_path)
     report = await run_doctor(

@@ -20,7 +20,9 @@ from checkin_app.core.events import AsyncEventBus
 from checkin_app.core.runner import CheckinRunner
 from checkin_app.core.scheduler import CheckinScheduler
 from checkin_app.core.services import AccountService, CheckinService, SiteService
+from checkin_app.core.site_health import SiteHealthService
 from checkin_app.core.notifications import NOTIFICATION_SEED_KEYS, NotificationService
+from checkin_app.infra.auto_backup import AutoBackup
 from checkin_app.infra.db import create_db_engine, init_db
 from checkin_app.infra.models import AppSettingModel, NotifyChannelModel, utcnow
 from checkin_app.infra.secrets import SecretBox
@@ -64,6 +66,7 @@ class WebServices:
     admin_gate: Any
     notification_service: Any = None
     admin_auth_store: Any = None
+    site_health: SiteHealthService | None = None
 
 
 @dataclass
@@ -74,12 +77,22 @@ class ApplicationRuntime:
     dispatcher: Any
     bots: list[Any] = field(default_factory=list)
     command_router: Any = None
+    auto_backup: AutoBackup | None = None
     _started: list[Any] = field(default_factory=list, init=False)
+
+    def _background_services(self) -> list[Any]:
+        tasks = [self.dispatcher, self.scheduler, *self.bots]
+        if self.auto_backup is not None:
+            tasks.append(self.auto_backup)
+        if self.services.site_health is not None:
+            # stop() also drains manual probes when background tasks are off.
+            tasks.append(self.services.site_health)
+        return tasks
 
     async def start(self) -> None:
         # Stop producers before the dispatcher so no cancelled provider leaves a
         # live Bot/Scheduler task using a closed database or notification client.
-        for service in [self.dispatcher, self.scheduler, *self.bots]:
+        for service in self._background_services():
             self._started.append(service)
             await service.start()
 
@@ -87,7 +100,7 @@ class ApplicationRuntime:
         try:
             # Constructors may allocate HTTP clients before any start() call.
             # Close every component, including those skipped after startup failure.
-            for service in reversed([self.dispatcher, self.scheduler, *self.bots]):
+            for service in reversed(self._background_services()):
                 try:
                     await service.stop()
                 except Exception:
@@ -227,9 +240,16 @@ def build_runtime(settings: WebSettings) -> ApplicationRuntime:
         dispatcher = NotificationDispatcher(factory, box, events)
         notifications = NotificationService(factory, box, dispatcher)
         auth_store = AdminAuthStore(factory, box)
+        backup = None
+        if settings.background_tasks_enabled and settings.auto_backup_enabled:
+            backup = AutoBackup(Path(engine.url.database), settings.auto_backup_time, settings.auto_backup_keep)
+        health = SiteHealthService(factory, box,
+                                   enabled=settings.background_tasks_enabled and settings.site_health_enabled,
+                                   interval_minutes=settings.site_health_interval_minutes)
         return ApplicationRuntime(
-            WebServices(accounts, checkins, sites, gate, notifications, auth_store), engine,
-            CheckinScheduler(factory, runner), dispatcher, bots, router,
+            WebServices(accounts, checkins, sites, gate, notifications,
+                        admin_auth_store=auth_store, site_health=health), engine,
+            CheckinScheduler(factory, runner), dispatcher, bots, router, auto_backup=backup,
         )
     except Exception:
         engine.dispose()

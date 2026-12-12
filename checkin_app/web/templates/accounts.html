@@ -9,19 +9,22 @@
     </div>
     <div class="heading-actions">
       <form method="post" action="/accounts/trigger-all" hx-post="/accounts/trigger-all" hx-target="#batch-progress"
-            hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit>
+            hx-swap="outerHTML" hx-disabled-elt="find button" data-batch-submit
+            hx-confirm="此操作将为全部可执行账号签到，不受勾选或筛选影响。如只需部分账号，请取消并使用“选中签到”。"
+            data-confirm-label="确认全部签到" data-confirm-subject="全部可执行账号">
         {{ form_tokens(csrf_token, request_id()) }}
         <button class="btn btn-primary btn-with-spinner" type="submit">
           <svg class="icon icon-sm icon-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
           <span class="btn-spinner" aria-hidden="true"></span>
-          <span class="btn-label">全部立即签到</span>
+          <span class="btn-label">全部立即签到（不受筛选影响）</span>
         </button>
         <span class="htmx-indicator sr-only" role="status">正在执行全部签到的受理，请稍候…</span>
       </form>
-      <button type="button" class="btn" hx-get="/accounts" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="this">
+      <button type="button" class="btn" hx-get="/accounts" hx-include="#account-scope" hx-target="#account-rows" hx-swap="innerHTML" hx-disabled-elt="this">
         <svg class="icon icon-sm icon-spin-on-req" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         <span>刷新列表</span>
       </button>
+      <a class="btn" href="/batches">批次任务</a>
       <button type="button" class="btn btn-subtle" data-open-add-account>
         <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
         <span>添加账号</span>
@@ -29,13 +32,13 @@
     </div>
   </div>
   {% if batches %}
-    {% with batch=batches[0], batch_oob=False %}
+    {% with batch=batches[0], batch_oob=False, initial_batch=True %}
       {% include '_batch_status.html' %}
     {% endwith %}
   {% else %}
     <div id="batch-progress"></div>
   {% endif %}
-  <section class="panel accounts-panel is-entering">
+  <section class="panel accounts-panel is-entering" hx-history="false">
     <div class="toolbar" aria-label="账号筛选">
       <div class="toolbar-filters">
         <div class="filter-chip-group" role="group" aria-label="按状态筛选">
@@ -50,18 +53,75 @@
             <span class="status-dot" aria-hidden="true"></span>已暂停
           </button>
         </div>
-        <select class="filter-input" data-filter-site aria-label="按站点筛选">
-          <option value="">全部站点</option>
-          {% for site in sites %}
-            <option value="{{ site.key }}"{% if selected_site == site.key %} selected{% endif %}>{{ site.name }}</option>
-          {% endfor %}
-        </select>
+        <form id="account-scope" method="get" action="/accounts" hx-get="/accounts" hx-target="#account-rows"
+              hx-trigger="change, submit" hx-replace-url="true" hx-sync="this:replace">
+          <select class="filter-input" name="today" aria-label="按今日最后结果筛选">
+            <option value="">全部签到结果</option>
+            {% for value, label in [('success', '成功 / 已签'), ('failed', '失败'), ('unverified', '待核验'), ('manual_required', '需人工处理'), ('not_run', '未运行')] %}
+              <option value="{{ value }}"{% if selected_today == value %} selected{% endif %}>今日{{ label }}</option>
+            {% endfor %}
+          </select>
+          <select class="filter-input" name="site_key" data-filter-site aria-label="按站点筛选">
+            <option value="">全部站点</option>
+            {% for site in sites %}
+              <option value="{{ site.key }}"{% if selected_site == site.key %} selected{% endif %}>{{ site.name }}</option>
+            {% endfor %}
+          </select>
+          <noscript><button type="submit">应用筛选</button></noscript>
+        </form>
+        <div class="label-filters" data-label-filters hidden>
+          <select class="filter-input" data-label-filter="group" aria-label="按分组筛选">
+            <option value="">全部分组</option><option value="-">未分组</option>
+          </select>
+          <select class="filter-input" data-label-filter="tag" aria-label="按标签筛选">
+            <option value="">全部标签</option><option value="-">无标签</option>
+          </select>
+        </div>
+        <datalist id="account-groups"></datalist>
         <div class="search-field-wrap">
           <svg class="icon icon-xs search-field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="search" class="filter-input" data-filter-search placeholder="搜索名称 / 站点 / 备注…" aria-label="搜索账号">
+          <input type="search" class="filter-input" data-filter-search placeholder="搜索名称、站点、备注或标签…" aria-label="搜索账号">
         </div>
       </div>
       <span class="toolbar-meta" data-visible-count>共 {{ accounts|length }} 个账号</span>
+    </div>
+    <div id="account-selection" class="selection-bar" data-limit="{{ selection_limit }}" role="group" aria-label="选中账号操作" hidden>
+      <label class="checkbox"><input type="checkbox" class="account-pick" data-select-visible autocomplete="off">全选当前可见</label>
+      <span class="num selection-count" data-selected-count aria-live="polite">已选 0 个</span>
+      <div class="selection-actions">
+        {% for action, label, warning in [
+          ('trigger', '选中签到', '仅为所选账号提交签到。已暂停、站点停用或需人工处理的账号将跳过。'),
+          ('pause', '批量暂停', '暂停所选账号的定时签到，已提交的请求不会撤回。'),
+          ('resume', '批量恢复', '恢复所选账号的定时签到，不会解除人工暂停。')
+        ] %}
+          <form method="post" action="/accounts/selected/{{ action }}" hx-post="/accounts/selected/{{ action }}"
+                data-selection-action="{{ action }}" hx-include="#account-rows tr:not([hidden]) [data-account-pick]:checked"
+                hx-sync="#account-selection:drop" hx-disabled-elt="#account-selection button"
+                hx-confirm="{{ warning }}" data-confirm-label="确认{{ label }}"
+                {% if action == 'trigger' %}data-batch-submit hx-target="#batch-progress" hx-swap="outerHTML"
+                {% else %}hx-target="#account-rows" hx-swap="innerHTML"{% endif %}>
+            {{ form_tokens(csrf_token, request_id() if action == 'trigger' else none) }}
+            <button class="btn btn-sm{{ ' btn-primary' if action == 'trigger' else '' }}" type="submit" disabled>{{ label }}</button>
+          </form>
+        {% endfor %}
+        <button type="button" class="btn btn-sm" data-toggle-organize aria-expanded="false" aria-controls="organize-accounts" disabled>分组与标签</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-clear-selection disabled>清空选择</button>
+      </div>
+      <small data-selection-hint>每次最多选择 {{ selection_limit }} 个，隐藏的账号会取消勾选。</small>
+      <form id="organize-accounts" class="organize-accounts" method="post" action="/accounts/selected/organize" hidden
+            hx-post="/accounts/selected/organize" hx-target="#account-rows" hx-swap="innerHTML"
+            data-selection-action="organize" hx-include="#account-rows tr:not([hidden]) [data-account-pick]:checked"
+            hx-sync="#account-selection:drop" hx-disabled-elt="#account-selection button"
+            hx-confirm="仅修改所选账号的分组或标签，不影响签到设置。" data-confirm-label="确认整理">
+        {{ form_tokens(csrf_token) }}
+        <select name="action" aria-label="整理方式">
+          <option value="move">移入分组</option><option value="ungroup">移出分组</option>
+          <option value="add_tags">添加标签</option><option value="remove_tags">移除指定标签</option>
+          <option value="clear_tags">清空标签</option>
+        </select>
+        <input name="value" aria-label="分组或标签内容" maxlength="32" required list="account-groups" placeholder="输入或选择分组" autocomplete="off">
+        <button class="btn btn-sm btn-primary" type="submit" disabled>应用到所选账号</button>
+      </form>
     </div>
     <div class="table-scroll">
       <table class="accounts-table">
@@ -117,6 +177,7 @@
               {% endfor %}
             </select>
           </label>
+          {% with account=none %}{% include '_account_labels.html' %}{% endwith %}
           <label class="full">
             账号代理（可选）
             <div class="input-with-toggle">
@@ -134,7 +195,7 @@
           {% include '_schedule_fields.html' %}
         {% endwith %}
         {% include '_credential_fields.html' %}
-        <p class="muted">新建账号默认启用定时签到；Cookie 有效期未知，导入后由首次运行验证。</p>
+        <p class="muted">新建账号默认启用定时签到。导入带到期时间的 session Cookie 可提前 7 天收到提醒；未提供时显示未知，登录状态以实际核验为准。</p>
         <div class="form-actions">
           <button class="btn btn-primary btn-with-spinner" type="submit">
             <span class="btn-spinner" aria-hidden="true"></span>

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Engine, event
+from sqlalchemy.pool import SingletonThreadPool, StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
 from checkin_app.infra.models import SiteModel
@@ -81,9 +83,26 @@ def begin_immediate(session: Session) -> None:
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
 
 
+async def run_db_job(factory, function, *args):
+    """Offload work for file databases, draining its transaction on shutdown."""
+    with factory() as session:
+        local = isinstance(session.get_bind().pool, (SingletonThreadPool, StaticPool))
+    if local:  # In-memory pools are thread-local or share a single connection.
+        return function(*args)
+    worker = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Cancelling to_thread cannot stop its SQLite transaction. Never
+        # release the instance lock while a worker may still be writing.
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
+
+
 def init_db(engine: Engine | None = None, secret_box=None) -> Engine:
     """Upgrade atomically and insert missing seeds without replacing user config."""
     from checkin_app.infra import batches  # noqa: F401 - register durable job tables
+    from checkin_app.infra import site_health  # noqa: F401 - register latest public site status
     from checkin_app.bot import models as bot_models  # noqa: F401 - register invitation table
     from checkin_app.infra.migrations import migrate
     db_engine = engine or get_engine()

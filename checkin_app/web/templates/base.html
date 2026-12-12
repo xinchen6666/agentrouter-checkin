@@ -34,8 +34,12 @@
           <span class="brand-text">
             <span class="brand-name">签到管理</span>
             <span class="brand-status">
-              <span class="pulse-dot" aria-hidden="true"></span>
-              <span>调度器在线</span>
+              {% if request.app.state.settings.background_tasks_enabled %}
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span>后台任务已启用</span>
+              {% else %}
+                <span>后台任务已关闭</span>
+              {% endif %}
             </span>
           </span>
         </a>
@@ -52,6 +56,18 @@
         <a href="/accounts" {% if active.startswith('/accounts') %}aria-current="page"{% endif %}>
           <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           <span>账号管理</span>
+        </a>
+        <a href="/issues" {% if active == '/issues' %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 4.2a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3z"/></svg>
+          <span>异常中心</span>
+        </a>
+        <a href="/reports" {% if active == '/reports' %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v17a1 1 0 0 0 1 1h17M8 16v-5m5 5V5m5 11V8"/></svg>
+          <span>收益报表</span>
+        </a>
+        <a href="/batches" {% if active.startswith('/batches') %}aria-current="page"{% endif %}>
+          <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 1 1 2-2m3 1h4M7 15l1 1 2-2m3 1h4"/></svg>
+          <span>批次任务</span>
         </a>
         <a href="/sites" {% if active.startswith('/sites') %}aria-current="page"{% endif %}>
           <svg class="icon nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8"/><path d="M3.6 15h16.8"/><path d="M12 3a14.5 14.5 0 0 0 0 18"/><path d="M12 3a14.5 14.5 0 0 1 0 18"/></svg>
@@ -141,7 +157,7 @@
         <div class="drawer-card-head">
           <div>
             <h2 id="admin-password-heading" data-fragment-focus tabindex="-1">修改管理员密码</h2>
-            <p class="drawer-subhead">使用 Argon2id 加密落库；修改成功后其他设备的登录会话会立即失效。</p>
+            <p class="drawer-subhead">密码哈希加密保存。修改成功后，其他设备的管理台登录会话会立即失效。</p>
           </div>
           <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -178,7 +194,7 @@
               </div>
             </label>
           </div>
-          <p class="muted">密码永不明文保存或回显；如日后遗忘，可在服务器 .env 中替换 ADMIN_PASSWORD_HASH 并重启容器恢复。</p>
+          <p class="muted">密码永不明文保存或回显；如日后遗忘，可在服务器 .env 中替换 ADMIN_PASSWORD_HASH 并重新创建容器恢复。</p>
           <div class="form-actions">
             <button class="btn btn-primary btn-with-spinner" type="submit">
               <span class="btn-spinner" aria-hidden="true"></span>

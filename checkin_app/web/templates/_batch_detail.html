@@ -1,0 +1,57 @@
+{% import '_batch_macros.html' as ui %}
+{% set job = detail.job %}
+{% set path = '/batches/' ~ (job.id|urlencode) ~ '/detail?page=' %}
+<section id="batch-detail" class="panel batch-panel" data-batch-id="{{ job.id }}" aria-labelledby="batch-detail-heading"{% if detail.live %} hx-get="{{ path }}{{ detail.page }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <div class="section-heading">
+    <div class="badge-row">
+      <h2 id="batch-detail-heading">{{ ui.sources.get(job.trigger, '未知') }} · {{ ui.scope(job) }}</h2>
+      {{ ui.badge(job.status) }}
+    </div>
+    {{ ui.controls(detail, path) }}
+  </div>
+  <p class="batch-result-line">批次编号 <span class="id-badge">{{ job.id }}</span></p>
+  <div class="account-meta">
+    <span>受理时间（UTC） {{ job.created_at|display_schedule_time }}</span>
+    {% if job.finished_at %}<span>结束时间（UTC） {{ job.finished_at|display_schedule_time }}</span>{% endif %}
+  </div>
+  <div class="batch-metrics">
+    <span class="batch-metric-item">进度 <b>{{ job.completed }} / {{ job.total }}</b></span>
+    {% if job.completed %}
+      <span class="batch-metric-item">确认奖励 <b>{% if job.reward_known %}${{ '%.2f'|format(job.reward) }}{% else %}金额未确认{% endif %}</b></span>
+      {% if job.reward_known < job.completed %}<span class="batch-metric-item">金额未确认 {{ job.completed - job.reward_known }} 个</span>{% endif %}
+    {% endif %}
+  </div>
+  {% if detail.live and job.total %}
+    <div class="progress-shell"><progress aria-label="批次进度" value="{{ job.completed }}" max="{{ job.total }}"></progress></div>
+  {% endif %}
+  {{ ui.counts(job) }}
+  {% if job.status == 'interrupted' %}<p class="notice">中断项已计入结束进度，不代表签到成功。请核验运行历史，系统不会重放。</p>{% endif %}
+  {% if detail.targets %}
+    <h3 class="form-actions">账号明细</h3>
+    <p class="batch-subnote">按批次内的账号编号排序，时间均为 UTC。</p>
+    <div class="table-scroll">
+      <table>
+        <caption class="sr-only">账号与站点的历史快照、执行结果、确认奖励及时间</caption>
+        <thead>
+          <tr>
+            <th scope="col">账号编号</th><th scope="col">受理站点</th><th scope="col">结果</th>
+            <th scope="col">确认奖励</th><th scope="col">开始时间</th><th scope="col">结束时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for target in detail.targets %}
+            <tr data-batch-item="{{ target.account_id }}">
+              <td class="num">#{{ target.account_id }}</td>
+              <td class="run-message">{{ target.site_key or '未知' }}</td>
+              <td>{{ ui.badge(target.outcome) }}</td>
+              <td class="num">{% if target.reward is not none %}${{ '%.2f'|format(target.reward) }}{% elif target.outcome in ('queued', 'running') %}—{% else %}金额未确认{% endif %}</td>
+              <td class="num">{{ target.started_at|display_schedule_time if target.started_at else '—' }}</td>
+              <td class="num">{{ target.finished_at|display_schedule_time if target.finished_at else '—' }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ ui.pager(detail, path, '账号明细') }}
+  {% endif %}
+</section>

@@ -1,0 +1,42 @@
+{% set states = {'queued':'排队中', 'running':'执行中', 'completed':'已完成', 'interrupted':'已中断'} %}
+{% set sources = {'manual':'手动', 'bot':'机器人', 'cron':'定时', 'catchup':'补签'} %}
+{% set results = {'success':'成功', 'already':'已签', 'failed':'失败', 'unverified':'待核验',
+                  'manual_required':'需人工处理', 'manual_hold':'人工暂停', 'already_running':'已有任务执行中',
+                  'already_checked_in':'当日已签，跳过', 'disabled':'账号已暂停', 'site_disabled':'站点已停用',
+                  'paused':'已暂停或停用'} %}
+
+{% macro badge(state, number=none) -%}
+  {% set tone = 'warn' if state in ('interrupted', 'manual_hold') else status_tone(state) %}
+  <span class="badge {{ tone }}">{{ states.get(state, results.get(state, '未知')) }}{% if number is not none %} {{ number }}{% endif %}</span>
+{%- endmacro %}
+
+{% macro scope(job) -%}
+  {%- if job.selected -%}所选 {{ job.total }} 个账号
+  {%- elif job.account_id -%}单账号 #{{ job.account_id }}
+  {%- elif job.site_key -%}站点 {{ job.site_key }}
+  {%- else -%}全部可执行账号{% endif -%}
+{%- endmacro %}
+
+{% macro counts(job) -%}
+  <div class="badge-row">
+    {% for key, number in job.counts|dictsort %}{{ badge(key, number) }}
+    {% else %}<small>无可执行账号</small>{% endfor %}
+  </div>
+{%- endmacro %}
+
+{% macro controls(page, path) -%}
+  <div class="heading-actions">
+    {% if page.live %}<span class="live-indicator"><span class="pulse-dot" aria-hidden="true"></span>每 5 秒更新</span>{% endif %}
+    <a class="btn btn-sm" href="{{ path }}{{ page.page }}">刷新</a>
+  </div>
+{%- endmacro %}
+
+{% macro pager(page, path, label) -%}
+  {% if page.pages > 1 %}
+    <nav class="history-pager" aria-label="{{ label }}分页">
+      {% if page.page > 1 %}<a class="btn btn-sm" rel="prev" href="{{ path }}{{ page.page - 1 }}">上一页</a>{% endif %}
+      <span class="muted num">第 {{ page.page }} / {{ page.pages }} 页</span>
+      {% if page.page < page.pages %}<a class="btn btn-sm" rel="next" href="{{ path }}{{ page.page + 1 }}">下一页</a>{% endif %}
+    </nav>
+  {% endif %}
+{%- endmacro %}

@@ -11,6 +11,11 @@ let toastTimer = null;
 document.addEventListener("htmx:configRequest", function (event) {
   const token = document.querySelector('meta[name="csrf-token"]');
   if (token) event.detail.headers["X-CSRF-Token"] = token.content;
+  // Keep the returned table scoped, separate from any POSTed account fields.
+  if (event.detail.verb === "post" && ["/accounts", "/accounts/selected/pause", "/accounts/selected/resume", "/accounts/selected/organize"].includes(event.detail.path)) {
+    const scope = document.getElementById("account-scope");
+    if (scope) event.detail.path += "?" + new URLSearchParams(new FormData(scope));
+  }
 });
 
 document.addEventListener("csrfRotate", function (event) {
@@ -40,8 +45,9 @@ document.addEventListener("htmx:beforeSwap", function (event) {
   }
   const target = detail.target;
   if (!target || !target.id) return;
-  if (!isBackgroundRequest(detail)) {
-    // A user action owns the region: never reapply an older background snapshot.
+  if (!isBackgroundRequest(detail) && target.id !== "dashboard-stats") {
+    // A manual dashboard refresh is also read-only: preserve its trend range.
+    // Mutating actions elsewhere must never reapply an older snapshot.
     preservedState.delete(target.id);
     return;
   }
@@ -238,14 +244,6 @@ function openMenu(host) {
   if (trigger) trigger.setAttribute("aria-expanded", "true");
   const first = host.querySelector(".menu-popover [role=menuitem]");
   if (first) first.focus({preventScroll: true});
-}
-
-/* ---------- Progress meter (CSP forbids inline style attributes) ---------- */
-function applyCompletion() {
-  for (const fill of document.querySelectorAll("[data-completion]")) {
-    const value = Number(fill.dataset.completion);
-    if (Number.isFinite(value)) fill.style.width = Math.max(0, Math.min(100, value)) + "%";
-  }
 }
 
 function restoreBackground() {
@@ -459,8 +457,21 @@ document.addEventListener("htmx:afterRequest", function (event) {
       }
     }
   }
+  if (source && source.dataset && source.dataset.selectionAction && event.detail.successful) {
+    for (const pick of visiblePicks()) pick.checked = false;
+  }
   // A delete swap removes its event source before afterSwap can bubble.
-  if (event.detail.successful) applyAccountFilter();
+  // Otherwise afterSwap already handled the rows; only resync the buttons
+  // once HTMX releases its temporary disabled state on selected operations.
+  if (event.detail.successful) {
+    const id = regionId(event.detail);
+    if (!id || (id.startsWith("account-row-") && !document.getElementById(id))) {
+      refreshLabelFilters();
+      applyAccountFilter();
+    } else if (source?.dataset?.selectionAction) {
+      syncSelection();
+    }
+  }
 });
 
 document.addEventListener("htmx:afterSwap", function (event) {
@@ -488,7 +499,10 @@ document.addEventListener("htmx:afterSwap", function (event) {
     syncToastFromSwapped(live);
   }
   reconcileOverlay();
-  applyAccountFilter();
+  if (id === "account-rows" || id?.startsWith("account-row-")) {
+    refreshLabelFilters();
+    applyAccountFilter();
+  }
 });
 
 // OOB clears run before the main swap. Restore focus after the replacement
@@ -622,6 +636,115 @@ function analyseCookieInput(textarea) {
   }
 }
 
+// Only named, checked row inputs are submitted by HTMX. Do not keep an
+// independent cross-page ID set: hidden or replaced rows must lose their vote.
+function visiblePicks() {
+  return [...document.querySelectorAll("#account-rows tr[data-account-row]:not([hidden]) [data-account-pick]")];
+}
+
+function selectionSignature(form) {
+  const ids = visiblePicks().filter(input => input.checked).map(input => input.value);
+  if (!ids.length) return "";
+  if (form.dataset.selectionAction === "organize") {
+    ids.push(form.elements.action.value, form.elements.value.value);
+  }
+  return JSON.stringify(ids);
+}
+
+function configureOrganizer(form) {
+  const mode = form.elements.action.value;
+  const input = form.elements.value;
+  const group = mode === "move";
+  input.value = "";
+  input.hidden = input.disabled = mode === "ungroup" || mode === "clear_tags";
+  input.required = !input.disabled;
+  input.maxLength = group ? 32 : 256;
+  input.placeholder = group ? "输入或选择分组" : "输入标签，用逗号分隔";
+  if (group) input.setAttribute("list", "account-groups");
+  else input.removeAttribute("list");
+}
+
+function showOrganizer(show) {
+  const form = document.getElementById("organize-accounts");
+  if (!form || form.hidden === !show) return;
+  form.hidden = !show;
+  document.querySelector("[data-toggle-organize]").setAttribute("aria-expanded", String(show));
+  if (show) form.elements.action.focus();
+  else {
+    form.reset();
+    configureOrganizer(form);
+  }
+}
+
+function syncSelection() {
+  const bar = document.getElementById("account-selection");
+  if (!bar || !window.htmx) return;
+  const limit = Number(bar.dataset.limit);
+  const picks = visiblePicks();
+  const selected = picks.filter(input => input.checked);
+  const all = bar.querySelector("[data-select-visible]");
+  bar.hidden = !document.querySelector("[data-account-pick]");
+  all.disabled = !picks.length || picks.length > limit;
+  all.checked = picks.length > 0 && selected.length === picks.length;
+  all.indeterminate = selected.length > 0 && !all.checked;
+  bar.querySelector("[data-selected-count]").textContent = `已选 ${selected.length} 个`;
+  bar.querySelector("[data-selection-hint]").textContent = picks.length > limit
+    ? `当前超过 ${limit} 个，请缩小筛选范围后全选，或逐个勾选。`
+    : `每次最多选择 ${limit} 个，隐藏的账号会取消勾选。`;
+  for (const pick of picks) {
+    pick.hidden = false;
+    pick.disabled = !pick.checked && selected.length >= limit;
+  }
+  if (!selected.length) showOrganizer(false);
+  const busy = Boolean(bar.querySelector("form.htmx-request"));
+  for (const button of bar.querySelectorAll("button")) {
+    button.disabled = !selected.length || selected.length > limit || busy;
+  }
+}
+
+// Discover labels from the actual returned rows, not from the previous site
+// or a second request. Never widen an active filter after the last match moves.
+const labelMetadata = new WeakMap();
+function rowLabels(row) {
+  if (!labelMetadata.has(row)) {
+    labelMetadata.set(row, {
+      group: row.querySelector("[data-label-group]")?.dataset.labelGroup || "",
+      tags: [...row.querySelectorAll("[data-label-tag]")].map(el => el.dataset.labelTag)
+    });
+  }
+  return labelMetadata.get(row);
+}
+
+function refreshLabelFilters() {
+  const controls = document.querySelector("[data-label-filters]");
+  if (!controls) return;
+  controls.hidden = false;
+  const choices = {group: new Map(), tag: new Map()};
+  for (const row of document.querySelectorAll("#account-rows tr[data-account-row]")) {
+    const {group, tags} = rowLabels(row);
+    if (group) choices.group.set(group, group);
+    for (const tag of tags) {
+      const key = tag.toLowerCase();
+      if (!choices.tag.has(key)) choices.tag.set(key, tag);
+    }
+  }
+  for (const select of controls.querySelectorAll("[data-label-filter]")) {
+    const kind = select.dataset.labelFilter;
+    const previous = select.value;
+    const options = [...choices[kind]].sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+    if (kind === "group") {
+      document.getElementById("account-groups").replaceChildren(...options.map(([, name]) => new Option(name, name)));
+    }
+    // Prefix real values so a group literally named '-' is not 'ungrouped'.
+    const available = options.map(([key, name]) => new Option(name, ":" + key));
+    if (previous.startsWith(":") && !choices[kind].has(previous.slice(1))) {
+      available.push(new Option(previous.slice(1) + "（无匹配）", previous));
+    }
+    select.replaceChildren(select.options[0], select.options[1], ...available);
+    select.value = previous;
+  }
+}
+
 function applyAccountFilter() {
   const tbody = document.getElementById("account-rows");
   if (!tbody) return;
@@ -631,6 +754,8 @@ function applyAccountFilter() {
   const stateFilter = activeChip ? activeChip.dataset.filterState : "all";
   const siteSelect = document.querySelector("[data-filter-site]");
   const siteFilter = siteSelect ? siteSelect.value : "";
+  const groupFilter = document.querySelector('[data-label-filter="group"]')?.value || "";
+  const tagFilter = document.querySelector('[data-label-filter="tag"]')?.value || "";
   const searchInput = document.querySelector("[data-filter-search]");
   const query = searchInput ? searchInput.value.trim().toLowerCase() : "";
 
@@ -642,10 +767,21 @@ function applyAccountFilter() {
     const matchState = stateFilter === "all" || (stateFilter === "attention" ? (rowState === "attention" || rowState === "hold") : rowState === stateFilter);
     const matchSite = !siteFilter || rowSite === siteFilter;
     const matchText = !query || rowText.includes(query);
-    const show = matchState && matchSite && matchText;
+    let show = matchState && matchSite && matchText;
+    if (show && (groupFilter || tagFilter)) {
+      const {group, tags} = rowLabels(row);
+      const matchGroup = !groupFilter || (groupFilter === "-" ? !group : group === groupFilter.slice(1));
+      const matchTag = !tagFilter || (tagFilter === "-" ? !tags.length : tags.some(tag => tag.toLowerCase() === tagFilter.slice(1)));
+      show = matchGroup && matchTag;
+    }
     row.hidden = !show;
     if (show) visible += 1;
+    else if (row.querySelector) {
+      const input = row.querySelector("[data-account-pick]");
+      if (input) input.checked = false;
+    }
   }
+  syncSelection();
 
   const counter = document.querySelector("[data-visible-count]");
   if (counter) counter.textContent = visible === rows.length ? `共 ${rows.length} 个账号` : `显示 ${visible} / ${rows.length} 个账号`;
@@ -659,7 +795,7 @@ function applyAccountFilter() {
   }
 
   // Only a real filter change replays the row entrance animation.
-  const signature = stateFilter + "|" + siteFilter + "|" + query;
+  const signature = JSON.stringify([stateFilter, siteFilter, groupFilter, tagFilter, query]);
   const changed = filterSignature.value !== null && filterSignature.value !== signature;
   filterSignature.value = signature;
   if (changed && tbody.classList && tbody.classList.add && tbody.classList.remove) {
@@ -695,6 +831,15 @@ document.addEventListener("click", function (event) {
     return;
   }
 
+  if (target.closest("[data-toggle-organize]")) {
+    showOrganizer(document.getElementById("organize-accounts").hidden);
+    return;
+  }
+  if (target.closest("[data-clear-selection]")) {
+    for (const pick of visiblePicks()) pick.checked = false;
+    syncSelection();
+    return;
+  }
   const openAddAccount = target.closest("[data-open-add-account]");
   if (openAddAccount) {
     const host = document.getElementById("add-account-drawer");
@@ -878,7 +1023,18 @@ document.addEventListener("change", function (event) {
   if (event.target.matches('select[name="site_key"],select[name="auth_type"]')) {
     initialiseAuth(event.target.closest("form"), event.target.name === "site_key");
   }
-  if (event.target.matches("[data-filter-site]")) {
+  if (event.target.matches("[data-select-visible]")) {
+    for (const pick of visiblePicks()) pick.checked = event.target.checked;
+    syncSelection();
+  } else if (event.target.matches("[data-account-pick]")) {
+    syncSelection();
+  } else if (event.target.matches("#account-scope select")) {
+    // Clear immediately, even if a remote filter change fails or is slow.
+    for (const pick of visiblePicks()) pick.checked = false;
+    syncSelection();
+  }
+  if (event.target.matches("#organize-accounts select")) configureOrganizer(event.target.form);
+  if (event.target.matches("[data-filter-site]") || event.target.matches("[data-label-filter]")) {
     applyAccountFilter();
   }
 });
@@ -900,9 +1056,9 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   for (const form of document.querySelectorAll("form")) initialiseAuth(form);
   initialisePlatformTabs(document);
+  refreshLabelFilters();
   for (const host of document.querySelectorAll("[data-drawer-host].is-open")) openDrawerHost(host);
   applyAccountFilter();
-  applyCompletion();
 });
 
 document.addEventListener("htmx:load", function (event) {
@@ -913,8 +1069,8 @@ document.addEventListener("htmx:load", function (event) {
     for (const form of el.querySelectorAll("form")) initialiseAuth(form);
   }
   initialisePlatformTabs(el);
-  applyAccountFilter();
-  applyCompletion();
+  // HTMX emits load per inserted row. Filtering here would rescan the
+  // entire table N times; the swap handler runs once for the tbody.
 });
 
 // Only user-requested fragments receive focus. Polling must never steal it.
@@ -977,7 +1133,8 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     if (target && target.isConnected) target.focus({preventScroll: true});
     if (!accepted) return;
     const currentPath = operation.owner && operation.owner.getAttribute("hx-" + operation.verb);
-    if (!operation.source.isConnected || currentPath !== operation.path) {
+    if (!operation.source.isConnected || currentPath !== operation.path ||
+        (operation.selection && operation.selection !== selectionSignature(operation.source))) {
       showFeedback("页面内容已变化，请重新选择操作并确认。", true);
       return;
     }
@@ -987,8 +1144,36 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
   document.addEventListener("htmx:confirm", function (event) {
     const detail = event.detail;
     if (!detail || !detail.question) return;
+    const isSelection = detail.elt.dataset && detail.elt.dataset.selectionAction;
+    let selection, summary;
+    if (isSelection) {
+      selection = selectionSignature(detail.elt);
+      const picks = visiblePicks().filter(input => input.checked);
+      const limit = Number(document.getElementById("account-selection").dataset.limit);
+      if (!selection || picks.length > limit) {
+        event.preventDefault();
+        showFeedback(`请先选择 1 至 ${limit} 个账号。`, true);
+        return;
+      }
+      const names = picks.map(input => {
+        const row = input.closest("tr");
+        return `#${input.value.split(":")[0]} ${row.querySelector("strong").textContent} · ${row.dataset.siteKey}`;
+      });
+      summary = `本次选择 ${picks.length} 个账号：\n${names.join("\n")}`;
+      if (isSelection === "organize") {
+        const {action, value} = detail.elt.elements;
+        const change = action.selectedOptions[0].textContent + (value.disabled ? "" : "：" + value.value);
+        summary = `${change}\n${summary}`;
+      }
+    }
     const dialog = document.getElementById("action-confirmation");
-    if (!dialog || typeof dialog.showModal !== "function") return;
+    if (!dialog || typeof dialog.showModal !== "function") {
+      if (isSelection) {
+        event.preventDefault();
+        if (window.confirm(`${summary}\n${detail.question}`)) detail.issueRequest(true);
+      }
+      return;
+    }
     event.preventDefault();
     // Do not replace a pending intention or queue a second destructive request.
     if (pending) return;
@@ -996,7 +1181,7 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     const owner = source.closest("[hx-post],[hx-delete],[hx-put],[hx-patch]");
     const menuHost = source.closest("[data-menu-host]");
     const context = source.closest("[data-confirm-subject],tr,.channel-card");
-    const subject = context && (context.dataset.confirmSubject || context.querySelector("strong")?.textContent);
+    const subject = summary || (context && (context.dataset.confirmSubject || context.querySelector("strong")?.textContent));
     const subjectOutput = dialog.querySelector("[data-confirm-subject-output]");
     subjectOutput.textContent = subject || "";
     subjectOutput.hidden = !subject;
@@ -1006,6 +1191,7 @@ for (const eventName of ["htmx:sendError", "htmx:timeout"]) {
     accept.className = owner && owner.querySelector("button.danger") ? "confirm-action" : "primary";
     pending = {
       dialog: dialog,
+      selection: selection,
       source: source,
       owner: owner,
       verb: detail.verb,

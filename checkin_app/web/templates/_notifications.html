@@ -1,7 +1,7 @@
 {% from '_form_macros.html' import form_tokens %}
 {% from '_notification_fields.html' import fields with context %}
 {% set _summary = delivery_summary|default(none) %}
-{% set _error_labels = {'delivery_failed': '投递失败', 'no_enabled_channel': '无可用通知渠道', 'channel_deleted': '渠道已删除'} %}
+{% set _error_labels = {'delivery_failed': '投递失败', 'no_enabled_channel': '无可用通知渠道', 'channel_deleted': '渠道已删除', 'digest_expired': '日报已过期'} %}
 {% set _kind_labels = {'feishu_hook': '飞书群机器人', 'feishu_app': '飞书自建应用', 'telegram': 'Telegram'} %}
 <section id="notification-channels" class="is-entering" aria-live="polite">
   {% if notice %}
@@ -33,7 +33,12 @@
         </div>
 
         <div class="channel-meta-strip">
-          <span class="meta-chip">{{ {'always': '每次推送', 'fail_only': '仅异常', 'on_change': '状态变化'}.get(channel.strategy, '未知策略（停止推送）') }}</span>
+          {% if channel.daily_mode != 'only' %}
+            <span class="meta-chip">{{ {'always': '每次推送', 'fail_only': '仅异常', 'on_change': '状态变化'}.get(channel.strategy, '未知策略（停止推送）') }}</span>
+          {% endif %}
+          {% if channel.daily_mode in ('extra', 'only') %}
+            <span class="meta-chip">{{ '仅发日报' if channel.daily_mode == 'only' else '每日汇总' }} · {{ channel.daily_time }} 北京时间</span>
+          {% endif %}
           {% if channel.config.get('chat_id') %}
             <span class="meta-chip">目标 {{ channel.config.chat_id }}</span>
           {% elif channel.config.get('open_id') %}

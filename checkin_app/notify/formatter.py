@@ -86,8 +86,48 @@ def _signed_amount(value: Any) -> str:
     return "未知" if rendered == "未知" else f"{float(rendered):+.2f}"
 
 
+_DIGEST_TITLE = "📊 每日签到汇总"
+
+
+def _digest_text(snapshot: dict) -> str:
+    # Aggregate text is a strict projection. Never render individual messages,
+    # credentials, site names, notes or any other free-form provider fields.
+    def count(field: str) -> int:
+        value = snapshot.get(field)
+        return value if type(value) is int and value >= 0 else 0
+
+    total = count("total_accounts")
+    done = total - count("not_run")
+    rate = f"{100 * count('success') / done:.1f}%" if done else "—"
+    reward = ("$" + amount(snapshot.get("reward")) if count("reward_known") else
+              "待确认" if count("reward_unknown") else "暂无记录")
+    when = _local_time(snapshot.get("as_of"), "Asia/Shanghai")
+    lines = [_DIGEST_TITLE, f"截至：{when or '时间未知'} · 各站点本地今日",
+             f"已执行 {done}/{total} · 未运行 {count('not_run')} · 共尝试 {count('run_count')} 次",
+             f"成功 / 已签 {count('success')} · 成功率 {rate}",
+             f"失败 {count('failed')} · 待核验 {count('unverified')} · 需人工处理 {count('manual_required')}",
+             f"确认奖励：{reward}"]
+    if count("reward_unknown"):
+        lines.append(f"金额未确认：{count('reward_unknown')} 个账号日")
+    if count("session_expired") or count("session_expiring"):
+        lines.append(f"Session 提醒：已到期 {count('session_expired')} 个，7 天内到期 {count('session_expiring')} 个。请查看异常中心。")
+    labels = {"failed": "失败", "manual_required": "需人工处理", "unverified": "待核验"}
+    attention = []
+    for item in snapshot.get("attention", [])[:8]:
+        identifier, status = item.get("id"), item.get("status")
+        if type(identifier) is int and identifier > 0 and status in labels:
+            attention.append(f"#{identifier} {labels[status]}")
+    if attention:
+        rest = sum(count(key) for key in labels) - len(attention)
+        lines.append("异常账号：" + "；".join(attention) + (f"；另有 {rest} 个" if rest > 0 else ""))
+        lines.append("请在管理台查看对应账号及运行历史。")
+    return "\n".join(lines)
+
+
 def format_notification(snapshot: dict) -> dict:
     """Feishu-compatible text envelope also used by Telegram, not raw snapshots."""
+    if snapshot.get("trigger") == "digest":
+        return {"msg_type": "text", "content": {"text": _digest_text(snapshot)}}
     is_test = snapshot.get("trigger") == "test"
     title = "🔔 通知渠道测试" if is_test else status_label(snapshot.get("status"))
     lines = [title]
@@ -139,6 +179,8 @@ def format_feishu_card(snapshot: dict) -> dict:
     title, colour = _STATUS.get(snapshot.get("status"), ("签到通知", "grey"))
     if snapshot.get("trigger") == "test":
         title, colour = "🔔 通知渠道测试", "blue"
+    elif snapshot.get("trigger") == "digest":
+        title, colour = _DIGEST_TITLE, "blue"
     text = format_notification(snapshot)["content"]["text"]
     # plain_text prevents links/mentions and follows clients' native dark theme.
     return {

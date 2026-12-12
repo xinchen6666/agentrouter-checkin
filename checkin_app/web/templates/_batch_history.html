@@ -1,0 +1,43 @@
+{% import '_batch_macros.html' as ui %}
+{% set path = '/batches?status=' ~ history.status ~ '&trigger=' ~ history.trigger ~ '&page=' %}
+<section id="batch-history" class="panel batch-panel" aria-labelledby="batch-history-heading"{% if history.live %} hx-get="{{ path }}{{ history.page }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <div class="section-heading">
+    <h2 id="batch-history-heading">批次记录 <small class="num">共 {{ history.total }} 条</small></h2>
+    {{ ui.controls(history, path) }}
+  </div>
+  {% if history.jobs %}
+    <div class="table-scroll">
+      <table>
+        <caption class="sr-only">批次受理时间、来源、范围、进度与结果</caption>
+        <thead>
+          <tr>
+            <th scope="col">受理时间（UTC）</th><th scope="col">来源</th><th scope="col">范围</th>
+            <th scope="col">批次状态</th><th scope="col">进度</th><th scope="col">账号结果</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for job in history.jobs %}
+            <tr data-batch-id="{{ job.id }}">
+              <td class="num">
+                <a href="/batches/{{ job.id|urlencode }}/detail" aria-label="查看批次 {{ job.id }} 详情">
+                  <time datetime="{{ job.created_at.isoformat() }}">{{ job.created_at|display_schedule_time }}</time>
+                  <span class="account-meta">查看详情 · <span class="id-badge">{{ job.id[:8] }}</span></span>
+                </a>
+              </td>
+              <td class="num">{{ ui.sources.get(job.trigger, '未知') }}</td>
+              <td class="run-message">{{ ui.scope(job) }}</td>
+              <td>{{ ui.badge(job.status) }}</td>
+              <td class="num">{{ job.completed }} / {{ job.total }}</td>
+              <td>{{ ui.counts(job) }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ ui.pager(history, path, '批次记录') }}
+  {% elif history.status or history.trigger %}
+    <p class="empty">没有匹配的批次。<a href="/batches">查看全部批次</a></p>
+  {% else %}
+    <p class="empty">暂无已受理的批次。</p>
+  {% endif %}
+</section>

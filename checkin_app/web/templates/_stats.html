@@ -1,3 +1,4 @@
+{% from '_session_badge.html' import session_badge %}
 {% macro reward_amount(value, known, unknown) -%}
   {%- if known -%}
     ${{ '%.2f'|format(value) }}
@@ -10,9 +11,21 @@
     暂无记录
   {%- endif -%}
 {%- endmacro %}
-{% set settled = stats.success %}
-{% set total_today = stats.success + stats.failed + stats.unverified + stats.manual_required %}
-{% set completion = (100 * stats.success / total_today)|round|int if total_today else 0 %}
+{% macro site_count(site, key, label) -%}
+  <a href="/accounts?today={{ key }}&amp;site_key={{ site.site_key|urlencode }}"
+     aria-label="{{ site.site_name }} 今日{{ label }} {{ site[key] }} 个账号">{{ site[key] }}</a>
+{%- endmacro %}
+{% macro meter(label, value, total) -%}
+  <div class="reward-meter">
+    <div class="meter-caption">
+      <span>{{ label }}{% if total %} <span class="num">{{ value }} / {{ total }}</span>{% endif %}</span>
+      {% set percent = (100 * value / total)|round(1) if total else none %}
+      <strong class="num">{% if total %}{{ percent|int if percent == percent|int else percent }}%{% else %}—{% endif %}</strong>
+    </div>
+    {% if total %}<div class="progress-shell"><progress aria-label="{{ label }}" value="{{ value }}" max="{{ total }}"></progress></div>{% endif %}
+  </div>
+{%- endmacro %}
+{% set executed = stats.total_accounts - stats.not_run %}
 <section id="dashboard-stats" class="is-entering" hx-get="/" hx-trigger="every 30s" hx-swap="outerHTML" aria-label="签到统计">
   <div class="stats-meta-bar">
     <span class="live-indicator">
@@ -21,11 +34,11 @@
     </span>
     <span>今日运行 <b class="num">{{ stats.run_count }}</b> 次</span>
     <span>账号 <b class="num">{{ stats.total_accounts }}</b> 个</span>
-    <span>今日未运行 <b class="num">{{ stats.not_run }}</b> 个</span>
+    <a href="/accounts?today=not_run">今日未运行 <b class="num">{{ stats.not_run }}</b> 个</a>
     <details class="stats-meta-actions">
       <summary class="hint-trigger" aria-label="统计口径说明" title="统计口径说明">i</summary>
       <div class="hint-popover">
-        今日状态按每个账号的当日最后一次结果统计（含已暂停账号），重跑不叠加；奖励按账号、站点、业务日去重，未知金额不计为零，同日补确认后不再计入未知。
+        执行进度 = 今日有结果的账号数 ÷ 全部账号数（含已暂停账号）。成功率 = 成功或已签的账号数 ÷ 今日有结果的账号数。每个账号只看当前站点今日最后一次结果，重跑不重复计数。奖励按账号、站点、业务日去重，金额未确认时不计为零。
       </div>
     </details>
   </div>
@@ -42,21 +55,14 @@
           <strong class="reward-value">{{ reward_amount(stats.total_reward, stats.total_reward_known, stats.total_reward_unknown) }}</strong>
         </div>
       </div>
-      <div class="reward-meter" role="img" aria-label="今日完成占比 {{ completion }}%">
-        <span class="reward-meter-text">今日完成占比</span>
-        <span class="reward-meter-track"><span class="reward-meter-fill" data-completion="{{ completion }}"></span></span>
-        <span class="reward-meter-text num">{{ completion }}%</span>
-      </div>
-      <div class="stats-summary-chips">
-        <span class="meta-chip">今日已结算 <b class="num">{{ settled }}</b> / {{ total_today }}</span>
-        {% if stats.reward_unknown %}
-          <span class="badge warn">{{ stats.reward_unknown }} 个账号日金额未确认</span>
-        {% endif %}
+      <div class="daily-rates">
+        {{ meter('今日执行进度', executed, stats.total_accounts) }}
+        {{ meter('今日成功率', stats.success, executed) }}
       </div>
     </article>
 
     <div class="bento-matrix">
-      <a class="matrix-cell is-ok" href="/accounts" data-filter-link="ok">
+      <a class="matrix-cell is-ok" href="/accounts?today=success">
         <span class="matrix-head">
           <span class="matrix-label">今日成功 / 已签</span>
           <span class="matrix-icon" aria-hidden="true">
@@ -64,9 +70,9 @@
           </span>
         </span>
         <span class="matrix-value num">{{ stats.success }}</span>
-        <span class="matrix-foot">查看正常账号</span>
+        <span class="matrix-foot">查看成功账号</span>
       </a>
-      <a class="matrix-cell{% if stats.failed %} is-danger{% endif %}" href="/accounts" data-filter-link="attention">
+      <a class="matrix-cell{% if stats.failed %} is-danger{% endif %}" href="/accounts?today=failed">
         <span class="matrix-head">
           <span class="matrix-label">今日失败</span>
           <span class="matrix-icon" aria-hidden="true">
@@ -74,9 +80,9 @@
           </span>
         </span>
         <span class="matrix-value num">{{ stats.failed }}</span>
-        <span class="matrix-foot">{% if stats.failed %}查看异常账号{% else %}暂无失败{% endif %}</span>
+        <span class="matrix-foot">{% if stats.failed %}查看失败账号{% else %}暂无失败{% endif %}</span>
       </a>
-      <a class="matrix-cell{% if stats.unverified %} is-warn{% endif %}" href="/accounts" data-filter-link="attention">
+      <a class="matrix-cell{% if stats.unverified %} is-warn{% endif %}" href="/accounts?today=unverified">
         <span class="matrix-head">
           <span class="matrix-label">待核验</span>
           <span class="matrix-icon" aria-hidden="true">
@@ -84,9 +90,9 @@
           </span>
         </span>
         <span class="matrix-value num">{{ stats.unverified }}</span>
-        <span class="matrix-foot">{% if stats.unverified %}查看待核验{% else %}全部已核验{% endif %}</span>
+        <span class="matrix-foot">{% if stats.unverified %}查看待核验{% else %}暂无待核验{% endif %}</span>
       </a>
-      <a class="matrix-cell{% if stats.manual_required %} is-danger{% endif %}" href="/accounts" data-filter-link="attention">
+      <a class="matrix-cell{% if stats.manual_required %} is-danger{% endif %}" href="/accounts?today=manual_required">
         <span class="matrix-head">
           <span class="matrix-label">需人工处理</span>
           <span class="matrix-icon" aria-hidden="true">
@@ -94,10 +100,12 @@
           </span>
         </span>
         <span class="matrix-value num">{{ stats.manual_required }}</span>
-        <span class="matrix-foot">{% if stats.manual_required %}查看需处理账号{% else %}无需人工介入{% endif %}</span>
+        <span class="matrix-foot">{% if stats.manual_required %}查看需处理账号{% else %}暂无待处理{% endif %}</span>
       </a>
     </div>
   </div>
+
+  {% include '_reward_trend.html' %}
 
   <div class="two-col two-col-wide two-col-spaced">
     <section class="panel" aria-label="各站点概况">
@@ -138,9 +146,9 @@
                   {{ site.date }}
                   <small>{{ site.timezone }}</small>
                 </td>
-                <td class="table-metric num">{{ site.success }}</td>
-                <td class="table-metric num">{{ site.failed }}</td>
-                <td class="table-metric num">{{ site.unverified }} / {{ site.manual_required }}</td>
+                <td class="table-metric num">{{ site_count(site, 'success', '成功') }}</td>
+                <td class="table-metric num">{{ site_count(site, 'failed', '失败') }}</td>
+                <td class="table-metric num">{{ site_count(site, 'unverified', '待核验') }} / {{ site_count(site, 'manual_required', '需人工处理') }}</td>
                 <td class="num">{{ reward_amount(site.reward, site.reward_known, site.reward_unknown) }}</td>
                 <td class="num">{{ reward_amount(site.total_reward, site.total_reward_known, site.total_reward_unknown) }}</td>
               </tr>
@@ -207,8 +215,14 @@
             </span>
             <h2>需要关注的账号</h2>
           </div>
-          <a class="btn btn-sm" href="/accounts">全部账号</a>
+          <a class="btn btn-sm" href="/issues">异常中心{% if issues %} · {{ issues.counts.total }}{% endif %}</a>
         </div>
+        {% if issues and (issues.counts.expired or issues.counts.expiring) %}
+          <div class="badge-row expiry-summary">
+            <a class="badge danger" href="/issues?kind=expired">Session 已到期 {{ issues.counts.expired }}</a>
+            <a class="badge warn" href="/issues?kind=expiring">7 天内到期 {{ issues.counts.expiring }}</a>
+          </div>
+        {% endif %}
         {% if attention_accounts %}
           <ul class="attention-list">
             {% for account in attention_accounts %}
@@ -216,7 +230,10 @@
                 <div class="attention-info">
                   <strong>{{ account.name }}</strong>
                   <span class="meta-chip">{{ account.site_name }}</span>
-                  <span class="badge {{ 'warn' if account.manual_hold else status_tone(account.last_status) }}">{{ '需人工处理' if account.manual_hold else status_label(account.last_status) }}</span>
+                  {% if account.manual_hold %}<span class="badge warn">人工暂停</span>{% endif %}
+                  {% if account.last_status in ('failed', 'manual_required', 'unverified') %}<span class="badge {{ status_tone(account.last_status) }}">{{ status_label(account.last_status) }}</span>
+                  {% elif account.consecutive_failures %}<span class="badge danger">连续失败 {{ account.consecutive_failures }} 次</span>{% endif %}
+                  {{ session_badge(account) }}
                 </div>
                 <div class="attention-links">
                   <a class="btn btn-sm" href="/accounts/{{ account.id }}/history">查看历史</a>

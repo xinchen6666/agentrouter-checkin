@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import JSON, Column, LargeBinary, String, UniqueConstraint
 from sqlmodel import Field, SQLModel
@@ -89,8 +90,14 @@ class AccountModel(SQLModel, table=True):
     consecutive_failures: int = 0
     proxy_override: str | None = None
     session_created_at: int | None = None
+    # UTC expiry of an explicit session Cookie, not an estimate from issuance.
+    session_expires_at: datetime | None = None
     api_user: str | None = None
     credential_version: int = 1
+    # Nullable for legacy SQLite clients that insert rows without the new field.
+    selection_revision: str | None = Field(default_factory=lambda: uuid4().hex)
+    group_name: str = Field(default="", sa_column=Column(String, nullable=False, server_default=""))
+    tags: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False, server_default="[]"))
     execution_phase: str | None = None
     execution_trigger: str | None = None
     execution_started_at: datetime | None = None
@@ -173,16 +180,12 @@ class AppSettingModel(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-class NotificationOutboxModel(SQLModel, table=True):
-    """D-08：与 RunLog 同一事务入队，通知重试只更新此表。"""
-
-    __tablename__ = "notification_outbox"
+class _Delivery(SQLModel):
+    """Shared retry state; a daily report must not require a synthetic RunLog."""
 
     id: int | None = Field(default=None, primary_key=True)
-    run_id: int = Field(foreign_key="run_logs.id", index=True)
     channel_id: int | None = Field(default=None, foreign_key="notify_channels.id")
-    channel_kind: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    payload: dict[str, Any] = Field(default_factory=dict, sa_type=JSON)
     status: str = Field(default="pending", index=True)
     retry_count: int = 0
     last_error: str | None = None
@@ -190,6 +193,22 @@ class NotificationOutboxModel(SQLModel, table=True):
     sent_at: datetime | None = None
     last_attempt_at: datetime | None = None
     next_retry_at: datetime | None = None
+
+
+class NotificationOutboxModel(_Delivery, table=True):
+    """D-08：与 RunLog 同一事务入队，通知重试只更新此表。"""
+
+    __tablename__ = "notification_outbox"
+    run_id: int = Field(foreign_key="run_logs.id", index=True)
+    channel_kind: str = ""
+
+
+class DailyDigestModel(_Delivery, table=True):
+    """One immutable aggregate per Shanghai day and opted-in destination."""
+
+    __tablename__ = "daily_digests"
+    __table_args__ = (UniqueConstraint("report_day", "channel_id"),)
+    report_day: str
 
 
 NotifyOutboxModel = NotificationOutboxModel

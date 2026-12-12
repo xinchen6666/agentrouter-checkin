@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% import '_batch_macros.html' as ui %}
+{% set title = '批次详情' if detail is defined else '批次任务' %}
+{% block title %}{{ title }} · 签到管理{% endblock %}
+{% block mobile_title %}{{ title }}{% endblock %}
+{% block content %}
+  <div class="page-heading">
+    <div>
+      <h1>{{ title }}</h1>
+      <p class="muted">{% if detail is defined %}账号编号与站点取自受理时的记录，不关联当前账号。{% else %}按受理时间倒序展示，批次已完成不代表每个账号都签到成功。{% endif %}刷新只查询状态，不会重发签到。</p>
+    </div>
+    <div class="heading-actions">
+      {% if detail is defined %}<a class="btn" href="/batches">全部批次</a>
+      {% else %}<a class="btn" href="/accounts">账号管理</a>{% endif %}
+    </div>
+  </div>
+  {% if detail is defined %}
+    {% include '_batch_detail.html' %}
+  {% else %}
+    <form id="batch-filters" class="history-filter actions" method="get" action="/batches">
+      <label>批次状态
+        <select name="status">
+          <option value="">全部状态</option>
+          {% for key, label in ui.states.items() %}
+            <option value="{{ key }}"{% if history.status == key %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>来源
+        <select name="trigger">
+          <option value="">全部来源</option>
+          {% for key, label in ui.sources.items() %}
+            <option value="{{ key }}"{% if history.trigger == key %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit">筛选</button>
+      <a class="btn btn-ghost" href="/batches">重置</a>
+    </form>
+    {% include '_batch_history.html' %}
+  {% endif %}
+{% endblock %}

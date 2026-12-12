@@ -3,6 +3,13 @@
   {% if notice %}
     <p class="notice" role="status" data-toast-sync>{{ notice }}</p>
   {% endif %}
+  {% if health_available %}
+    <div class="health-intro">
+      <strong>站点连通性</strong>
+      <span class="badge {{ 'ok' if health_interval else '' }}">{{ '每 ' ~ health_interval ~ ' 分钟自动检测' if health_interval else '仅手动检测' }}</span>
+      <small>仅检查公开状态接口，不登录、不签到。30 秒内复用最近结果。可达不代表账号可用。</small>
+    </div>
+  {% endif %}
   <div class="sites-grid">
     {% for site in sites %}
       <article class="site-card">
@@ -50,6 +57,9 @@
           {% endfor %}
         </div>
 
+        {% with health=health_results.get(site.key) %}
+          {% include '_site_health.html' %}
+        {% endwith %}
         <div class="site-card-foot">
           <details id="site-runtime-dialog-{{ site.key }}" class="runtime-inline-details" data-runtime-panel>
             <summary class="runtime-inline-summary">

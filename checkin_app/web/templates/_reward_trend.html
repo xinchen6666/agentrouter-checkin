@@ -1,0 +1,53 @@
+{% macro day_label(point) -%}
+  {%- if point.days_ago == 0 -%}今天
+  {%- elif point.date -%}{{ point.date[5:]|replace('-', '/') }}
+  {%- else -%}{{ point.days_ago }} 天前{% endif -%}
+{%- endmacro %}
+<section class="panel trend" aria-labelledby="trend-title">
+  <h2 id="trend-title">奖励趋势</h2>
+  {% for days in (7, 30) %}
+    <input class="sr-only" type="radio" id="trend-{{ days }}" name="trend-period" value="{{ days }}"{% if days == 7 %} checked{% endif %}>
+    <label for="trend-{{ days }}">近 {{ days }} 天</label>
+  {% endfor %}
+  {% for days in (7, 30) %}
+    {% set points = stats.reward_trend[-days:] %}
+    {% set known = points|sum(attribute='reward_known') %}
+    {% set unknown = points|sum(attribute='reward_unknown') %}
+    {% set peak = points|max(attribute='reward') %}
+    <div class="trend-period period-{{ days }}">
+      {% if known or unknown %}
+        <div class="trend-summary">
+          {% if known %}
+            <span>已确认 <strong class="num">${{ '%.2f'|format(points|sum(attribute='reward')) }}</strong></span>
+            {% if peak.reward > 0 %}<span>单日最高 <b class="num">${{ '%.2f'|format(peak.reward) }}</b> · {{ day_label(peak) }}</span>{% endif %}
+          {% endif %}
+          {% if unknown %}<span class="trend-warning">{{ unknown }} 个账号日金额未确认</span>{% endif %}
+        </div>
+        <ol class="trend-plot" aria-label="近 {{ days }} 天每日确认奖励">
+          {% for point in points %}
+            {% set label = day_label(point) %}
+            {% set has_run = point.reward_known or point.reward_unknown %}
+            <li class="trend-day{% if point.reward_unknown %} has-unknown{% endif %}"{% if has_run %} tabindex="0"{% endif %}>
+              <span class="trend-column" aria-hidden="true">
+                {% if point.reward > 0 %}
+                  {% set height = (point.reward / peak.reward * 100)|round(2) %}
+                  <svg width="100%" height="{{ [height, 2]|max }}%" focusable="false"><rect width="100%" height="100%" rx="3" fill="currentColor"/></svg>
+                {% elif point.reward_known %}<span class="trend-zero"></span>
+                {% elif not has_run %}<span class="trend-missing"></span>{% endif %}
+              </span>
+              <span class="trend-axis{% if loop.first or loop.last or loop.index0 == days // 2 %} major{% elif days == 7 or loop.index0 % 5 == 0 %} minor{% endif %}" aria-hidden="true">{{ label }}</span>
+              <span class="trend-tip">{{ point.date or label }} · {% if point.reward_known %}${{ '%.2f'|format(point.reward) }}{% if point.reward_unknown %}，另有 {% endif %}{% elif not has_run %}无记录{% endif %}{% if point.reward_unknown %}{{ point.reward_unknown }} 个账号日未确认{% endif %}</span>
+            </li>
+          {% endfor %}
+        </ol>
+        <div class="trend-key">
+          <span>按各站点本地日期汇总</span><span class="key-known">已确认</span>
+          {% if unknown %}<span class="key-unknown">含未确认</span>{% endif %}
+          <span class="key-missing">无记录</span>
+        </div>
+      {% else %}
+        <p class="muted">近 {{ days }} 天暂无签到记录。</p>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>

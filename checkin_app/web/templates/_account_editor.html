@@ -20,6 +20,7 @@
   <form method="post" action="/accounts/{{ account.id }}" hx-post="/accounts/{{ account.id }}"
         hx-target="#account-row-{{ account.id }}" hx-swap="outerHTML" hx-disabled-elt="find button" data-drawer-submit>
     {{ form_tokens(csrf_token) }}
+    <input type="hidden" name="expected_selection" value="{{ account.selection_token }}">
     <div class="form-grid">
       <label>账号名称
         <input name="name" value="{{ account.name }}" maxlength="120" required>
@@ -27,6 +28,7 @@
       <label>备注
         <textarea name="note" maxlength="2000" rows="2" placeholder="可记录账号用途或归属说明">{{ account.note }}</textarea>
       </label>
+      {% include '_account_labels.html' %}
       <label class="full">新账号代理（留空保留原设置）
         <div class="input-with-toggle">
           <input name="proxy_override" type="password" maxlength="512" autocomplete="new-password" placeholder="http(s):// 或 socks5(h)://">
@@ -52,13 +54,15 @@
   <hr>
   <div class="drawer-subhead">
     <h3>更新凭据</h3>
-    <p class="muted">{{ '已保存加密凭据。' if account.has_credentials else '尚未设置凭据。' }}Cookie 有效期未知。更新后若仍处于人工暂停，请核查后点击“解除人工暂停”。</p>
+    <p class="muted">{{ '已保存加密凭据。' if account.has_credentials else '尚未设置凭据。' }}更新后若仍处于人工暂停，请核查后点击“解除人工暂停”。</p>
+    {% from '_session_badge.html' import session_badge %}{{ session_badge(account, detailed=true) }}
   </div>
 
   <form method="post" action="/accounts/{{ account.id }}/credentials"
         hx-post="/accounts/{{ account.id }}/credentials" hx-target="#account-row-{{ account.id }}"
         hx-swap="outerHTML" hx-disabled-elt="find button" data-reset-on-success data-drawer-submit>
     {{ form_tokens(csrf_token) }}
+    <input type="hidden" name="expected_selection" value="{{ account.selection_token }}">
     {% include '_credential_fields.html' %}
     <div class="form-grid">
       <label class="full">同时替换账号代理（留空保留）

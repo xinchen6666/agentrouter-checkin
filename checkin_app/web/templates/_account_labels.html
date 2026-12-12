@@ -1,0 +1,10 @@
+<label>分组（可选）
+  <input name="group_name" maxlength="32" autocomplete="off" list="account-groups" placeholder="例如：工作账号"
+         value="{{ account.group_name if account else '' }}">
+  <small>一个账号一个分组，留空表示未分组。</small>
+</label>
+<label>标签（可选）
+  <input name="tags" maxlength="256" autocomplete="off" placeholder="主力，月付"
+         value="{{ account.tags|join(', ') if account else '' }}">
+  <small>逗号分隔，最多 8 个，每个不超过 24 个字符。请勿填写密钥。</small>
+</label>

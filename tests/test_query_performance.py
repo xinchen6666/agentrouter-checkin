@@ -103,6 +103,68 @@ def _capture_sql(engine):
     return captured, listener
 
 
+async def test_idle_scheduler_batches_queries_and_avoids_large_fields(tmp_path):
+    import threading
+    from checkin_app.core.runner import CheckinRunner
+    from checkin_app.core.scheduler import CheckinScheduler
+
+    now = datetime(2026, 11, 29, 4, tzinfo=UTC)
+    counts = []
+    for size in (10, 100):
+        engine = init_db(create_db_engine(tmp_path / f"idle-{size}.db"))
+        factory = lambda: Session(engine, expire_on_commit=False)
+        with factory() as session:
+            sites = session.exec(select(SiteModel)).all()
+            for i in range(size):
+                site = sites[i % 2]
+                session.add(AccountModel(site_id=site.id if i % 3 else None, site_key=site.key,
+                                         name=f"idle-{i}", secret_cipher=b"unused",
+                                         next_run_at=now + timedelta(minutes=30)))
+            session.commit()
+        threads = set()
+        runner = CheckinRunner(factory, SecretBox(tmp_path / f"idle-{size}.key"), clock=lambda: now)
+        scheduler = CheckinScheduler(factory, runner, clock=lambda: now)
+        captured, listener = _capture_sql(engine)
+        event.listen(engine, "before_cursor_execute", lambda *_: threads.add(threading.get_ident()))
+        try:
+            assert await scheduler.tick() == []
+            assert threads and threading.get_ident() not in threads
+            counts.append(len(captured))
+            sql = " ".join(stmt.lower() for stmt, _ in captured)
+            assert "secret_cipher" not in sql and "run_logs.traces" not in sql
+            assert "run_logs.evidence" in sql
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+            engine.dispose()
+    assert counts[0] == counts[1] <= 8
+
+
+def test_recent_batches_query_count_and_snapshot_equivalence(tmp_path):
+    from checkin_app.infra.batches import BatchItemModel, BatchRunModel
+
+    engine = init_db(create_db_engine(tmp_path / "recent.db"))
+    service = CheckinService(lambda: Session(engine), object())
+    with Session(engine) as session:
+        for i in range(10):
+            session.add(BatchRunModel(id=str(i), request_key=str(i), status="completed",
+                                      created_at=datetime(2026, 11, 29, i, tzinfo=UTC)))
+            session.flush()
+            if i:
+                for identifier in (2, 1):
+                    session.add(BatchItemModel(batch_id=str(i), account_id=identifier, site_key="anyrouter",
+                                               status="completed", result={"status": "success", "reward": i}))
+        session.commit()
+    captured, listener = _capture_sql(engine)
+    try:
+        jobs = service.list_batches()
+        assert len(captured) == 2
+        assert jobs == [service.get_batch(str(i)) for i in reversed(range(10))]
+        assert service.list_batches(limit=1) == jobs[:1]
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+        engine.dispose()
+
+
 def test_large_ledger_query_counts_projection_and_materialized_udf_once_per_row(tmp_path):
     small_engine, small_box, small_now = _seed_large_ledger(tmp_path, account_count=10, days=5)
     large_engine, large_box, now = _seed_large_ledger(tmp_path, account_count=100, days=30)
@@ -124,15 +186,20 @@ def test_large_ledger_query_counts_projection_and_materialized_udf_once_per_row(
             large_sql.clear()
             single_view = large_svc.get_account(1)
             get_sql = list(large_sql)
+            large_sql.clear()
+            filtered = large_svc.list_accounts(today="success")
+            filter_sql = list(large_sql)
         finally:
             event.remove(large_engine, "before_cursor_execute", large_cb)
 
         assert len(small_views) == 10 and len(large_views) == 100
         assert len(list_sql) == len(small_sql) == 3
-        assert len(get_sql) == 3
+        assert len(get_sql) == len(filter_sql) == 3
+        assert filtered == large_views
+        assert "ranked_today" in filter_sql[0][0] and "ranked_today" not in list_sql[0][0]
 
         # No traces or raw secret_cipher selected or leaked in account summaries.
-        for stmt, _ in (*list_sql, *get_sql):
+        for stmt, _ in (*list_sql, *get_sql, *filter_sql):
             low = stmt.lower()
             assert "run_logs.traces" not in low
             assert "accounts.secret_cipher," not in low and "select accounts.secret_cipher" not in low
@@ -337,11 +404,13 @@ def test_reward_legacy_explicit_zero_unknown_and_empty_db_semantics(tmp_path):
         engine.dispose()
 
 
-def test_schema_v4_upgrade_is_idempotent_and_indexes_do_not_depend_on_udfs(tmp_path):
-    db_path = tmp_path / "upgrade-v3-to-v4.db"
-    # Build a v3-like database first, then strip v4 column/indexes to simulate upgrading an existing v3 DB.
+def test_schema_upgrade_is_idempotent_and_indexes_do_not_depend_on_udfs(tmp_path):
+    db_path = tmp_path / "upgrade-v3-to-current.db"
+    # Strip both generations of additive changes to simulate an existing v3 DB.
     engine = init_db(create_db_engine(db_path))
     with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE daily_digests")
+        conn.exec_driver_sql("DROP INDEX ix_batch_runs_recent")
         for index_name in EXPECTED_V4_INDEXES:
             conn.exec_driver_sql(f"DROP INDEX IF EXISTS {index_name}")
         conn.exec_driver_sql("ALTER TABLE notification_outbox DROP COLUMN last_attempt_at")
@@ -367,7 +436,9 @@ def test_schema_v4_upgrade_is_idempotent_and_indexes_do_not_depend_on_udfs(tmp_p
                     assert udf not in ddl.lower(), f"Index {name} must not depend on UDF {udf}: {ddl}"
 
             version = conn.execute(text("SELECT value FROM app_settings WHERE key='schema_version'")).scalar_one()
-            assert str(version) == "4"
+            assert str(version) == "8"
+            assert "ix_batch_runs_recent" in index_names
+            assert inspector.has_table("daily_digests")
     finally:
         upgraded.dispose()
 

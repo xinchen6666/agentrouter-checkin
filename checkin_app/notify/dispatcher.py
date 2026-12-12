@@ -1,7 +1,7 @@
 """D-08: DB outbox is authoritative; events only accelerate delivery.
 
 Single-process deployment follows FINAL_PLAN. No runner or check-in service is
-imported here. All retry state belongs to notification_outbox, not account runs.
+imported here. Only the two outboxes own retry state, never account runs.
 """
 
 from __future__ import annotations
@@ -17,8 +17,9 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from checkin_app.infra.db import begin_immediate, session_factory as default_session_factory
-from checkin_app.infra.models import NotificationOutboxModel, NotifyChannelModel
+from checkin_app.core import digests
+from checkin_app.infra.db import begin_immediate, run_db_job, session_factory as default_session_factory
+from checkin_app.infra.models import DailyDigestModel, NotificationOutboxModel, NotifyChannelModel
 from checkin_app.notify._http import DeliveryError
 from checkin_app.notify.feishu_app import FeishuAppSender
 from checkin_app.notify.feishu_hook import FeishuWebhookSender
@@ -53,13 +54,18 @@ class NotificationDispatcher:
         self._senders: dict[int, tuple[str, Any]] = {}
         self._stopped = False
 
-    def _due(self):
-        return select(NotificationOutboxModel).where(
-            NotificationOutboxModel.status == "pending",
-            (NotificationOutboxModel.next_retry_at == None) | (NotificationOutboxModel.next_retry_at <= _utc(self.clock())),  # noqa: E711
-        ).order_by(NotificationOutboxModel.id).limit(self.batch_size)
+    def _due(self, model=NotificationOutboxModel):
+        return select(model).where(
+            model.status == "pending",
+            (model.next_retry_at.is_(None)) | (model.next_retry_at <= _utc(self.clock())),
+        ).order_by(model.id).limit(self.batch_size)
 
-    def _expand(self) -> set[int]:
+    @staticmethod
+    def _individual(channel, payload) -> bool:
+        return (channel.config.get("daily_mode", "off") in ("off", "extra")
+                and should_notify(payload, channel.strategy))
+
+    def _expand(self) -> dict[int, dict]:
         """D-08: atomically assign/fan out each channel-less runner snapshot.
 
         [DECISION] reuse the source row for the first target, create one child
@@ -70,7 +76,9 @@ class NotificationDispatcher:
             begin_immediate(session)
             now = _utc(self.clock())
             rows = session.exec(self._due()).all()
-            channels = session.exec(select(NotifyChannelModel).where(NotifyChannelModel.enabled == True).order_by(NotifyChannelModel.id)).all()  # noqa: E712
+            channel = NotifyChannelModel
+            channels = session.exec(select(channel.id, channel.kind, channel.strategy, channel.config)
+                                    .where(channel.enabled.is_(True)).order_by(channel.id)).all()
             for row in rows:
                 if row.channel_id is not None:
                     continue
@@ -79,7 +87,7 @@ class NotificationDispatcher:
                     row.status, row.last_error = "failed", "no_enabled_channel"
                     row.last_attempt_at = now
                 else:
-                    targets = [c for c in available if should_notify(row.payload, c.strategy)]
+                    targets = [c for c in available if self._individual(c, row.payload)]
                     if not targets:
                         # [DECISION] the schema has only pending/sent/failed;
                         # machine-readable last_error distinguishes suppression.
@@ -93,8 +101,9 @@ class NotificationDispatcher:
                                 payload=dict(row.payload), created_at=row.created_at,
                             ))
                 session.add(row)
+            configs = {c.id: c.config for c in channels if c.id is not None}
             session.commit()
-            return {c.id for c in channels if c.id is not None}
+            return configs
 
     async def _evict_sender(self, channel_id: int) -> bool:
         cached = self._senders.pop(channel_id, None)
@@ -225,10 +234,11 @@ class NotificationDispatcher:
                     except Exception:
                         _LOG.warning("通知测试客户端关闭失败")
 
-    def _record(self, row_id: int, *, error: bool = False, suppressed: bool = False, terminal_error: str | None = None) -> None:
+    def _record(self, receipt: NotificationOutboxModel | DailyDigestModel, *, error: bool = False,
+                suppressed: bool = False, terminal_error: str | None = None) -> None:
         with self.session_factory() as session:
             begin_immediate(session)
-            row = session.get(NotificationOutboxModel, row_id)
+            row = session.get(type(receipt), receipt.id)
             if row is None or row.status != "pending":
                 return
             now = _utc(self.clock())
@@ -237,7 +247,8 @@ class NotificationDispatcher:
                 row.status = "failed"
                 row.last_error = terminal_error
                 row.next_retry_at = None
-                row.channel_id = None
+                if terminal_error == "channel_deleted":
+                    row.channel_id = None
             elif error:
                 row.retry_count += 1
                 # [DECISION] four *retries* after the initial attempt use all
@@ -253,41 +264,68 @@ class NotificationDispatcher:
             session.add(row)
             session.commit()
 
+    async def _send_pending(self, model) -> int:
+        with self.session_factory() as session:
+            # Unassigned per-run rows still need fan-out, not a deletion error.
+            rows = session.exec(self._due(model).where(model.channel_id.is_not(None))).all()
+        for row in rows:
+            if self._stopped:
+                break
+            try:
+                with self.session_factory() as session:
+                    # An earlier send may have awaited HTTP while a channel was
+                    # deleted and its numeric ID reused. Check the *receipt's*
+                    # current assignment and state, not just the cached ID.
+                    channel = session.exec(select(NotifyChannelModel).join(model).where(
+                        model.id == row.id, model.channel_id == row.channel_id, model.status == "pending")).first()
+                if channel is None:
+                    await self._evict_sender(row.channel_id)
+                    self._record(row, terminal_error="channel_deleted")
+                    continue
+                if model is DailyDigestModel:
+                    if row.report_day != _utc(self.clock()).astimezone(digests.REPORT_ZONE).date().isoformat():
+                        self._record(row, terminal_error="digest_expired")
+                        continue
+                    allowed = digests.enabled(channel.config)
+                else:
+                    allowed = self._individual(channel, row.payload)
+                if not channel.enabled or not allowed:
+                    if not channel.enabled:
+                        await self._evict_sender(channel.id)
+                    self._record(row, suppressed=True)
+                    continue
+                await self._deliver(channel, row.payload)
+            except Exception:
+                # Never persist arbitrary third-party exception messages.
+                _LOG.warning("通知发送失败；仅重试通知 (%s id=%s)", model.__tablename__, row.id)
+                self._record(row, error=True)
+            else:
+                self._record(row)
+        return len(rows)
+
     async def tick(self) -> int:
         """Run a due batch; cancellation leaves pending rows recoverable."""
         async with self._lock:
             if self._stopped:
                 return 0
-            enabled_ids = self._expand()
+            configs = self._expand()
             if self._senders:
-                await self._prune_senders(valid_ids=enabled_ids)
-            with self.session_factory() as session:
-                rows = list(session.exec(self._due()).all())
-            for row in rows:
-                if self._stopped:
-                    break
+                await self._prune_senders(valid_ids=set(configs))
+            count = 0
+            if any(map(digests.enabled, configs.values())):
                 try:
+                    now = _utc(self.clock())
                     with self.session_factory() as session:
-                        channel = session.get(NotifyChannelModel, row.channel_id)
-                    if channel is None:
-                        if row.channel_id is not None:
-                            await self._evict_sender(row.channel_id)
-                        self._record(row.id, terminal_error="channel_deleted")
-                        continue
-                    if not channel.enabled or not should_notify(row.payload, channel.strategy):
-                        if not channel.enabled and channel.id is not None:
-                            await self._evict_sender(channel.id)
-                        self._record(row.id, suppressed=True)
-                        continue
-                    await self._deliver(channel, row.payload)
+                        missing = digests.missing_targets(session, configs, now)
+                    if missing:
+                        await run_db_job(self.session_factory, digests.enqueue, self.session_factory, now, missing)
                 except Exception:
-                    # D-07/D-08: arbitrary third-party errors can contain tokens;
-                    # never persist their text, traceback or request URL.
-                    _LOG.warning("通知发送失败；仅重试通知 (outbox_id=%s)", row.id)
-                    self._record(row.id, error=True)
-                else:
-                    self._record(row.id)
-            return len(rows)
+                    _LOG.warning("生成每日汇总失败，等待下一轮")
+                try:
+                    count = await self._send_pending(DailyDigestModel)
+                except Exception:
+                    _LOG.warning("日报队列暂时不可用，继续处理单条通知")
+            return count + await self._send_pending(NotificationOutboxModel)
 
     process_pending = tick
 

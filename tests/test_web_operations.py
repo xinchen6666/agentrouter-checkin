@@ -66,7 +66,13 @@ def test_single_acceptance_is_async_and_reposts_and_gets_never_dispatch(web):
     assert "确认奖励：$0.00" in web.client.get(response.headers["location"]).text
     assert post(web, path, {"request_id": operation}).headers["location"] == response.headers["location"]
     assert web.provider.await_count == 1
+    web.checkin_spy.list_batches.reset_mock()
     row = web.client.get("/accounts").text
+    web.checkin_spy.list_batches.assert_called_once_with(limit=1)
+    assert final["id"] in row
+    assert 'hx-trigger="load, click"' not in row
+    assert 'hx-trigger="load, click"' in web.client.get(response.headers["location"]).text
+    assert 'load delay:' not in response.text
     assert 'data-batch-submit' in row and 'name="request_id"' in row and 'hx-target="#batch-progress"' in row
 
 
@@ -258,6 +264,57 @@ def test_dashboard_and_notification_gets_show_health_without_outbox_payload_or_d
     assert notifications.status_code == 200 and "无可用或已删除渠道" in notifications.text
     assert PRIVATE not in notifications.text and "private-notification-token" not in notifications.text
     web.checkin_spy.submit_batch.assert_not_called()
+    web.provider.assert_not_awaited()
+
+
+def test_dashboard_drilldown_matches_last_result_not_operational_flags(web):
+    now = datetime(2026, 12, 12, 4, tzinfo=UTC)
+    web.accounts.clock = web.checkins.clock = lambda: now
+    statuses = ("success", "failed", "manual_required", "unverified", "not_run")
+    ids = {s: web.accounts.create_account(name=s, site_key="agentrouter", credentials={"auth_type": "session"})["id"]
+           for s in statuses}
+    web.accounts.pause(ids["success"])
+    with web.factory() as session:
+        # Same finish timestamp: larger id wins. Last account has a failure
+        # yesterday and a hold, neither of which makes it a failure today.
+        for group, result, day in (("success", "failed", None), ("success", "already", ""),
+                                   ("failed", "failed", None), ("manual_required", "manual_required", None),
+                                   ("unverified", "unverified", None), ("not_run", "failed", "2026-12-11")):
+            session.add(RunLogModel(account_id=ids[group], site_key="agentrouter", status=result,
+                                    business_date=day, started_at=now, finished_at=now))
+        session.get(AccountModel, ids["not_run"]).manual_hold = True
+        session.commit()
+    dashboard = web.client.get("/").text
+    assert 'aria-label="今日执行进度" value="4" max="5"' in dashboard and '>80%</strong>' in dashboard
+    assert 'aria-label="今日成功率" value="1" max="4"' in dashboard and '>25%</strong>' in dashboard
+    assert "今日已结算" not in dashboard
+    for key in statuses:
+        assert f'href="/accounts?today={key}"' in dashboard
+        page = web.client.get("/accounts", params={"today": key})
+        assert page.status_code == 200 and f'value="{key}" selected' in page.text
+        assert page.text.count("data-account-row") == 1 and f'id="account-row-{ids[key]}"' in page.text
+        fragment = web.client.get("/accounts", params={"today": key, "site_key": "agentrouter"}, headers={"HX-Request": "true"})
+        assert fragment.text.count("data-account-row") == 1 and f'id="account-row-{ids[key]}"' in fragment.text
+        assert "<html" not in fragment.text
+    assert 'href="/accounts?today=failed&amp;site_key=agentrouter"' in dashboard
+    empty = web.client.get("/accounts?today=failed&site_key=anyrouter", headers={"HX-Request": "true"})
+    assert "没有匹配当前筛选条件" in empty.text and "data-account-row" not in empty.text
+    assert web.client.get("/accounts?today=other").status_code == 422
+    web.provider.assert_not_awaited()
+
+
+def test_no_results_have_no_success_rate_and_create_preserves_view_scope(web):
+    empty = web.client.get("/").text
+    assert '<progress' not in empty and '近 7 天暂无签到记录' in empty
+    created = post(web, "/accounts?today=failed&site_key=anyrouter", {
+        "name": "fresh-account", "site_key": "agentrouter", "auth_type": "password",
+        "username": "demo@example.test", "password": PRIVATE})
+    assert created.status_code == 200 and "账号已创建" in created.text
+    assert "没有匹配当前筛选条件" in created.text and "fresh-account" not in created.text
+    assert web.accounts.list_accounts()[0]["site_key"] == "agentrouter"
+    dashboard = web.client.get("/", headers={"HX-Request": "true"}).text
+    assert 'aria-label="今日执行进度" value="0" max="1"' in dashboard
+    assert 'aria-label="今日成功率"' not in dashboard and '>—</strong>' in dashboard
     web.provider.assert_not_awaited()
 
 

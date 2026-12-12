@@ -28,6 +28,56 @@ def test_unknown_and_invalid_timestamps_are_not_fake_local_times():
     assert display_time(datetime.now(UTC), "bad/zone").startswith("时间未知")
 
 
+def test_stats_snapshot_invalidates_on_writes_midnight_and_expiry(tmp_path, monkeypatch):
+    import sqlite3
+    from unittest.mock import Mock
+    from checkin_app.core import queries
+
+    path = tmp_path / "snapshot.db"
+    engine = init_db(create_db_engine(path))
+    factory = lambda: Session(engine, expire_on_commit=False)
+    now = datetime(2026, 12, 1, 15, 59, 59, tzinfo=UTC)
+    accounts = AccountService(factory, SecretBox(tmp_path / "snapshot.key"), clock=lambda: now)
+    service = CheckinService(factory, object(), clock=lambda: now)
+    aggregate = Mock(wraps=queries.aggregate_stats)
+    monkeypatch.setattr(queries, "aggregate_stats", aggregate)
+    elapsed = 0
+    monkeypatch.setattr(queries, "monotonic", lambda: elapsed)
+    try:
+        first = service.get_stats()
+        first["sites"]["agentrouter"]["run_counts"]["success"] = 999
+        assert service.get_stats()["sites"]["agentrouter"]["run_counts"]["success"] == 0
+        assert aggregate.call_count == 1
+        identifier = accounts.create_account(name="one", site_key="agentrouter", credentials={"auth_type": "session"})["id"]
+        assert service.get_stats()["total_accounts"] == 1
+        with factory() as session:
+            session.add(RunLogModel(account_id=identifier, site_key="agentrouter", status="success",
+                                    reward=5, business_date="2026-12-01", started_at=now))
+            session.commit()
+        assert service.get_stats()["reward"] == 5
+        # A separate maintenance process corrects a row without changing its id.
+        external = sqlite3.connect(path)
+        try:
+            external.execute("UPDATE run_logs SET reward=12")
+            external.commit()
+        finally:
+            external.close()
+        assert service.get_stats()["reward"] == 12
+        now += timedelta(seconds=2)
+        midnight = service.get_stats()
+        assert midnight["reward"] == 0 and midnight["total_reward"] == 12
+        assert [p["reward"] for p in midnight["reward_trend"][-2:]] == [12, 0]
+        assert midnight["reward_trend"][-1]["date"] == "2026-12-02"
+        assert midnight["sites"]["agentrouter"]["date"] == "2026-12-02"
+        assert aggregate.call_count == 5
+        elapsed += queries._STATS_TTL_SECONDS
+        assert service.get_stats() == midnight and aggregate.call_count == 6
+        accounts.delete_account(identifier)
+        assert service.get_stats()["total_reward"] == 0
+    finally:
+        engine.dispose()
+
+
 def test_account_latest_today_status_distinct_from_attempt_counts_and_money(tmp_path):
     engine = init_db(create_db_engine(tmp_path / "stats.db"))
     factory = lambda: Session(engine, expire_on_commit=False)
@@ -69,6 +119,12 @@ def test_account_latest_today_status_distinct_from_attempt_counts_and_money(tmp_
         assert (stats["sites"]["agentrouter"]["reward_known"], stats["sites"]["agentrouter"]["reward_unknown"]) == (2, 0)
         assert stats["sites"]["agentrouter"]["date"] == "2026-12-02"
         assert stats["sites"]["anyrouter"]["date"] == "2026-12-01"
+        today, yesterday = stats["reward_trend"][-1], stats["reward_trend"][-2]
+        assert today == {"days_ago": 0, "date": None, "reward": 35, "reward_known": 2, "reward_unknown": 1}
+        assert yesterday["reward"] == 7 and yesterday["days_ago"] == 1
+        for status, identifier in (("success", first), ("unverified", second), ("not_run", third), ("failed", other)):
+            assert [a["id"] for a in accounts.list_accounts(today=status)] == [identifier]
+        assert not accounts.list_accounts(site_key="agentrouter", today="failed")
     finally:
         engine.dispose()
 
@@ -88,6 +144,7 @@ def test_legacy_unknown_business_day_uses_provider_not_queue_start_and_history_z
             session.commit()
         assert checkins.get_stats()["unverified"] == 1
         assert checkins.get_stats()["reward_unknown"] == 1
+        assert [a["id"] for a in accounts.list_accounts(today="unverified")] == [identifier]
         history = checkins.get_run_history(identifier)
         assert history[0]["timezone"] == "Asia/Shanghai"
         assert history[0]["reward_known"] is False
@@ -98,6 +155,8 @@ def test_legacy_unknown_business_day_uses_provider_not_queue_start_and_history_z
             session.add(site)
             session.commit()
         assert accounts.get_account(identifier)["timezone"] == "UTC"
+        assert not accounts.list_accounts(today="unverified")
+        assert [a["id"] for a in accounts.list_accounts(today="not_run")] == [identifier]
         assert accounts.get_account(identifier)["latest_run"]["timezone"] == "Asia/Shanghai"
         assert checkins.get_run_history(identifier)[0]["timezone"] == "Asia/Shanghai"
     finally:

@@ -53,7 +53,11 @@
         <p>状态变化或需要关注时提醒，连续成功的第二天通常不推送。</p>
       </article>
     </div>
-    <p class="strategy-footnote">新建渠道默认每次推送；已有渠道的策略保留。建议首次配置后测试发送验证目标会话，无法确认送达时不会自动重复发送。</p>
+    <p class="strategy-footnote">以上策略用于单条通知。添加或修改渠道时可额外开启每日汇总，或改为仅发日报。日报默认关闭，不受单条策略限制。</p>
+    <p class="strategy-footnote">建议首次配置后测试发送验证目标会话；测试无法确认送达时不会自动重复发送。</p>
+    {% if not request.app.state.settings.background_tasks_enabled %}
+      <p class="notice">后台任务已关闭，当前实例不会自动发送单条通知或日报。</p>
+    {% endif %}
   </section>
 
   {% include '_notifications.html' %}

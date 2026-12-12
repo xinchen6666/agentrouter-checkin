@@ -1,8 +1,12 @@
 {% from '_form_macros.html' import form_tokens %}
-{% set filter_group = 'hold' if account.manual_hold else ('paused' if not account.enabled else ('attention' if account.last_status in ['failed', 'unverified', 'manual_required'] else 'ok')) %}
-<tr id="account-row-{{ account.id }}" data-account-row data-site-key="{{ account.site_key }}" data-filter-group="{{ filter_group }}" data-search-text="{{ account.name }} {{ account.site_name }} {{ account.site_key }} {{ account.note or '' }}">
+{% from '_session_badge.html' import session_badge %}
+{% set attention = account.manual_hold or account.consecutive_failures or account.last_status in ['failed', 'unverified', 'manual_required'] or account.session_expiry in ('expired', 'expiring') %}
+{% set filter_group = 'hold' if account.manual_hold else ('paused' if not account.enabled else ('attention' if attention else 'ok')) %}
+<tr id="account-row-{{ account.id }}" data-account-row data-site-key="{{ account.site_key }}" data-filter-group="{{ filter_group }}" data-search-text="{{ account.name }} {{ account.site_name }} {{ account.site_key }} {{ account.note or '' }} {{ account.group_name }} {{ account.tags|join(' ') }}">
   <td>
     <div class="account-title">
+      <input type="checkbox" class="account-pick" data-account-pick hidden autocomplete="off"
+             aria-label="选择账号 #{{ account.id }} {{ account.name }}" name="selected" value="{{ account.selection_token }}">
       <strong>{{ account.name }}</strong>
       <span class="id-badge">#{{ account.id }}</span>
     </div>
@@ -13,6 +17,12 @@
         <span class="meta-chip">独立代理</span>
       {% endif %}
     </div>
+    {% if account.group_name or account.tags %}
+      <div class="account-meta account-labels">
+        {% if account.group_name %}<span class="meta-chip account-group" data-label-group="{{ account.group_name }}">分组 · {{ account.group_name }}</span>{% endif %}
+        {% for tag in account.tags %}<span class="meta-chip" data-label-tag="{{ tag }}">#{{ tag }}</span>{% endfor %}
+      </div>
+    {% endif %}
     {% if account.note %}
       <div class="account-note">{{ account.note }}</div>
     {% endif %}
@@ -27,6 +37,7 @@
         <span class="badge ok"><span class="badge-dot" aria-hidden="true"></span>已启用</span>
       {% endif %}
       <span class="badge {{ status_tone(account.last_status) }}">{{ status_label(account.last_status) }}</span>
+      {{ session_badge(account) }}
     </div>
     {% if account.consecutive_failures %}
       <small class="failure-count">连续失败 {{ account.consecutive_failures }} 次</small>

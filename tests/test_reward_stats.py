@@ -132,6 +132,31 @@ async def test_no_record_has_no_unknown_or_confirmed_account_days(env):
     assert "今日确认奖励：暂无记录" in await bot_stats(env)
 
 
+def test_trend_boundaries_late_credit_missing_unknown_and_known_zero(env):
+    paid, unknown = (add_account(env, name) for name in ("confirmed", "unconfirmed"))
+    def dated(offset, reward):
+        return run(env, paid, day=(env.now - timedelta(days=offset)).date().isoformat(),
+                   confirmed=reward, reward=reward)
+
+    save(env, dated(30, 100), dated(29, 3), dated(7, 7), dated(6, 6), dated(3, 0), dated(-1, 500),
+         run(env, paid, day="2026-12-01"), run(env, unknown, day="2026-12-01"),
+         run(env, paid), dated(0, 2), run(env, paid, confirmed=2, reward=0, offset=1),
+         run(env, paid, confirmed=5, reward=3, offset=2), run(env, unknown))
+    stats = env.checkins.get_stats()
+    trend = stats["reward_trend"]
+    assert [p["days_ago"] for p in trend] == list(range(29, -1, -1))
+    assert [p["date"] for p in trend] == [(env.now - timedelta(days=i)).date().isoformat() for i in range(29, -1, -1)]
+    assert sum(p["reward"] for p in trend) == 21 and stats["total_reward"] == 621
+    assert sum(p["reward"] for p in trend[-7:]) == 11
+    assert [(p["reward"], p["reward_known"], p["reward_unknown"]) for p in trend[-4:]] == [
+        (0, 1, 0), (0, 0, 0), (0, 0, 2), (5, 1, 1)]
+    html = render_stats(stats)
+    assert "2026-11-29 · $0.00" in html and "2026-11-30 · 无记录" in html
+    assert "2026-12-01 · 2 个账号日未确认" in html
+    assert "2026-12-02 · $5.00，另有 1 个账号日未确认" in html
+    assert '$11.00</strong>' in html and '$21.00</strong>' in html
+
+
 def test_runner_increments_sum_once_without_recounting_repeated_evidence(env):
     identifier = add_account(env, "increment")
     save(env, run(env, identifier),

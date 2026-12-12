@@ -80,6 +80,46 @@ def test_clear_hold_is_explicit_and_resets_failures(env):
         assert "session" not in env[1].decrypt(account.secret_cipher)
 
 
+def test_account_edits_preserve_public_latest_run(env):
+    factory, _, clock, accounts = env
+    identifier = create(accounts)["id"]
+    with factory() as session:
+        session.add(RunLogModel(account_id=identifier, site_key="agentrouter", status="success",
+                                message="confirmed", finished_at=clock(), traces=[{"note": "not a summary"}]))
+        session.commit()
+    expected = accounts.get_account(identifier)["latest_run"]
+    assert expected["message"] == "confirmed" and not expected["traces"]
+    assert accounts.pause(identifier)["latest_run"] == expected
+    assert accounts.resume(identifier)["latest_run"] == expected
+    assert accounts.update_account(identifier, name="renamed")["latest_run"] == expected
+    assert accounts.clear_manual_hold(identifier)["latest_run"] == expected
+
+
+def test_timezone_change_recalculates_only_linked_schedules(env):
+    factory, box, clock, accounts = env
+    sites = SiteService(factory, box, clock=clock)
+    site = sites.upsert_custom_site(key="zone", name="Zone", kind="newapi",
+                                    base_url="https://zone.example", timezone="Asia/Shanghai")
+    other = create(accounts)
+    initial = clock() + timedelta(minutes=15)
+    with factory() as session:
+        for name, site_id in (("linked", site["id"]), ("legacy", None)):
+            session.add(AccountModel(name=name, site_key="zone", site_id=site_id, secret_cipher=b"unused",
+                                     next_run_at=initial, cron_expr="0 1 * * *", jitter_seconds=0,
+                                     enabled=site_id is not None, manual_hold=site_id is None,
+                                     last_success_date="2026-11-28"))
+        session.commit()
+    sites.upsert_custom_site(key="zone", name="Renamed", timezone="Asia/Shanghai")
+    assert all(a["next_run_at"] == initial for a in accounts.list_accounts("zone"))
+    sites.upsert_custom_site(key="zone", timezone="UTC")
+    linked, legacy = accounts.list_accounts("zone")
+    for account in (linked, legacy):
+        assert account["next_run_at"] == datetime(2026, 11, 30, 1, tzinfo=UTC)
+        assert account["last_success_date"] == "2026-11-28"
+    assert not legacy["enabled"] and legacy["manual_hold"]
+    assert accounts.get_account(other["id"])["next_run_at"] == other["next_run_at"]
+
+
 def test_site_id_link_and_change_require_new_credentials(env):
     _, _, _, accounts = env
     sites = SiteService(env[0], env[1])

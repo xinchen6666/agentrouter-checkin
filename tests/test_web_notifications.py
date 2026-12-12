@@ -195,6 +195,28 @@ def assert_write_only(html):
     assert "secret_cipher" not in html
 
 
+@pytest.mark.parametrize('kind', ['telegram', 'feishu_hook', 'feishu_app'])
+def test_daily_report_edit_is_explicit_versioned_and_never_sends_from_form(web, kind):
+    channel, _ = create_channel(web, kind)
+    path = f"/notifications/{channel['id']}"
+    original = form_for(web, path)
+    fields = dict(original['fields'])
+    assert fields['daily_mode'] == 'off' and fields['daily_time'] == '21:00'
+    before = secrets_for(web, channel['id'])
+    for invalid in ({'daily_time': '24:00'}, {'daily_time': '7:30'}, {'daily_mode': 'unknown'}):
+        assert submit(web, original, invalid).status_code == 422
+    edited = submit(web, original, {'daily_mode': 'only', 'daily_time': '20:15'})
+    assert edited.status_code == 200 and '仅发日报 · 20:15 北京时间' in edited.text
+    assert_write_only(edited.text)
+    assert submit(web, original).status_code == 422
+    form = form_for(web, path)
+    assert dict(form['fields'])['daily_mode'] == 'only' and dict(form['fields'])['daily_time'] == '20:15'
+    updated = submit(web, form, {'daily_mode': 'extra', 'strategy': 'fail_only'})
+    assert '每日汇总 · 20:15 北京时间' in updated.text and '仅异常' in updated.text
+    assert secrets_for(web, channel['id']) == before and not web.requests
+    assert '后台任务已关闭' in web.client.get('/notifications').text
+
+
 def test_notification_page_forms_default_to_success_push_and_use_local_assets(web):
     response = web.client.get("/notifications")
     assert response.status_code == 200 and "<html" in response.text

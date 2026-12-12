@@ -143,6 +143,11 @@ class StaticAssets(StaticFiles):
         if (scope["method"] == "GET" and isinstance(response, FileResponse)
                 and response.status_code == 200
                 and Path(response.path).suffix.lower() in _COMPRESSIBLE_SUFFIXES):
+            # FileResponse streams at 64 KiB by default, at which point gzip
+            # cannot report the encoded length. Keep console-sized assets in
+            # one bounded read (an exact chunk also signals 'more_body').
+            if response.stat_result.st_size <= 256 * 1024:
+                response.chunk_size = max(response.chunk_size, response.stat_result.st_size + 1)
             headers = [(key, value) for key, value in scope["headers"] if key.lower() != b"accept-encoding"]
             headers.append((b"accept-encoding", b"gzip" if _accepts_gzip(Headers(scope=scope).get("accept-encoding", "")) else b"identity"))
             await GZipMiddleware(response, minimum_size=500, compresslevel=6)({**scope, "headers": headers}, receive, send)
