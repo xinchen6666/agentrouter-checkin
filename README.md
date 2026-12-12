@@ -2,9 +2,9 @@
 
 # agentrouter-checkin
 
-**面向个人自用的 AgentRouter / AnyRouter 保守核验签到管理台**
+**管理自己的 AgentRouter、AnyRouter 与兼容 NewAPI 账号，按站点流水核对每日签到奖励。**
 
-基于 FastAPI · SQLite WAL · 本地 HTMX 构建的轻量单实例控制台，内置全密文凭据保险箱、零盲目重放核验引擎与飞书 / Telegram 双向控制
+一个自托管的单实例 Web 管理台：定时签到、批量操作、异常排查、月度报表，以及可选的飞书和 Telegram 通知。使用 FastAPI、SQLite WAL 和本地 HTMX，不依赖外部前端 CDN。
 
 [![CI Status](https://github.com/xinchen6666/agentrouter-checkin/actions/workflows/ci.yml/badge.svg)](https://github.com/xinchen6666/agentrouter-checkin/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/xinchen6666/agentrouter-checkin?include_prereleases&label=Release&color=0d9488)](https://github.com/xinchen6666/agentrouter-checkin/releases)
@@ -17,6 +17,20 @@
 </div>
 
 ---
+
+## 从这里开始
+
+**当前源码：v0.3.0 · SQLite v8**　[发版说明](docs/RELEASE_NOTES.md) · [更新日志](CHANGELOG.md) · [已发布版本](https://github.com/xinchen6666/agentrouter-checkin/releases)
+
+| 使用场景 | 建议入口 |
+| --- | --- |
+| 第一次部署 | [Docker Compose 快速部署](#-5-分钟快速部署docker-compose) → [选择管理员登录方式](docs/DEPLOYMENT.md#3-配置-https-反代与鉴权) → [接入账号](#-账号接入指南) |
+| 已经在用旧版本 | [备份与升级](docs/DEPLOYMENT.md#63-版本升级与数据库迁移) · **保留原配置和主密钥，不要重新初始化** |
+| 日常使用 | [批量整理](#5-分组标签和批量整理) · [任务与历史](#6-手动任务与历史核查) · [异常中心](#7-异常中心与-session-到期提醒) · [月报与导出](#8-收益报表签到日历与-csv) |
+| 运维与通知 | [每日汇总](#-每日汇总通知) · [站点检测](docs/DEPLOYMENT.md#41-可选站点连通性监测) · [备份与恢复](docs/DEPLOYMENT.md#61-在线一致性备份) · [Bot 配置](docs/BOT_SETUP.md) |
+
+> [!IMPORTANT]
+> 从 v0.2.0 升级会将数据库从 v4 迁移到 v8。先验证数据库快照，再单独保存原密钥。自动备份、定时检测及日报默认关闭；已有 `ENABLE_BACKGROUND_TASKS=false` 的部署请检查总开关。
 
 ## 🖥 界面预览
 
@@ -47,16 +61,9 @@
 
 ---
 
-> [!IMPORTANT]
-> **本文对应 `main` 分支（数据库 schema v8），最新发布标签为 [v0.2.0](https://github.com/xinchen6666/agentrouter-checkin/tree/v0.2.0)（schema v4）。** 收益报表、批量整理、异常中心、日报、站点检测和自动备份是该标签之后的源码更新。详见[版本说明](docs/RELEASE_NOTES.md)和 [CHANGELOG](CHANGELOG.md)。
->
-> **已有实例请先看[升级与回退步骤](docs/DEPLOYMENT.md#63-版本升级与数据库迁移)**，不要覆盖原配置或生成新主密钥。升级前分别备份数据库和密钥；自动备份、定时检测及日报默认关闭。
-
----
-
 ## ✨ 为什么选择这个设计？
 
-市面上常见的签到脚本通常直接用明文配置跑定时任务，一旦遇到上游 `502/504` 超时、WAF 拦截或午夜跨日，极易出现**重复提交触发风控、误把充值/消耗波动当成签到成功、后台旧任务覆盖刚换的新 Cookie** 等问题。`agentrouter-checkin` 专为长期稳定自用而设计：
+**一次请求超时，不代表签到失败；余额上涨，也不一定来自签到。** 管理台把提交结果、当日流水和确认奖励分开记录。结果不明确时先查证据，不重复提交。仅用于符合站点规则的本人账号。
 
 | 核心能力 | 工程实现亮点 |
 | :--- | :--- |
@@ -176,7 +183,7 @@ docker build \
   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.12-slim \
   --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn \
   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-  -t agentrouter-checkin:0.2.0 .
+  -t agentrouter-checkin:0.3.0 .
 docker compose up -d --no-build
 ```
 
@@ -184,28 +191,10 @@ docker compose up -d --no-build
 
 ### 第 3 步：配置 HTTPS 反代鉴权（Nginx 或 Caddy）
 
-容器仅监听本机 `127.0.0.1:8000`。推荐由 **Nginx**（模板见 [deploy/nginx.conf](deploy/nginx.conf)）或 **Caddy**（模板见 [deploy/Caddyfile.example](deploy/Caddyfile.example)）负责 HTTPS 终止与前置鉴权，并在服务端覆盖注入私密 `X-Admin-Token`（完整步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)）：
+Compose 默认只在本机回环地址发布应用端口。使用 [Nginx](deploy/nginx.conf) 或 [Caddy](deploy/Caddyfile.example) 提供 HTTPS，选一种登录方式：
 
-```bash
-# 1. 创建浏览器管理员登录账号
-sudo htpasswd -c /etc/nginx/checkin.htpasswd admin
-
-# 2. 自动提取 .env 中的 ADMIN_TOKEN 写入 0600 权限的 Nginx 片段
-sudo install -d -m 0755 /etc/nginx/snippets
-python3 - <<'PY' | sudo tee /etc/nginx/snippets/checkin-admin-token.conf >/dev/null
-from pathlib import Path
-for line in Path(".env").read_text().splitlines():
-    if line.startswith("ADMIN_TOKEN="):
-        print(f'proxy_set_header X-Admin-Token "{line.split("=", 1)[1].strip()}";')
-        break
-PY
-sudo chmod 0600 /etc/nginx/snippets/checkin-admin-token.conf
-
-# 3. 参考 deploy/nginx.conf 替换域名与证书路径后启用重载
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-浏览器打开 `https://checkin.example.com`，输入刚刚设置的 Basic 账号密码即可进入管理台。
+- **前置鉴权**：反代校验 Basic Auth 后覆盖注入管理令牌。按[部署手册第 3 节](docs/DEPLOYMENT.md#3-配置-https-反代与鉴权)创建受限配置，不要把真实令牌写进仓库。
+- **内置登录页**：按下一步配置管理员，在反代中去掉自动令牌注入并清除客户端同名请求头。确认未登录访问管理页时会跳转到登录页。
 
 ### 第 4 步（可选）：启用管理员登录页
 

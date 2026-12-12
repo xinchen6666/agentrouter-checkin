@@ -16,7 +16,7 @@ def docker(*args, **kwargs):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="agentrouter-checkin:0.2.0")
+    parser.add_argument("--image", default="agentrouter-checkin:0.3.0")
     args = parser.parse_args(argv)
     name = "agentrouter-checkin-smoke-" + uuid.uuid4().hex[:12]
     try:

@@ -1,6 +1,6 @@
 [project]
 name = "agentrouter-checkin"
-version = "0.2.0"
+version = "0.3.0"
 description = "Single-instance AgentRouter and AnyRouter check-in manager with conservative verification"
 readme = "README.md"
 license = "MIT"
@@ -57,6 +57,16 @@ filterwarnings = ["ignore::DeprecationWarning"]
 requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+exclude = [
+  "**/__pycache__", "**/*.pyc", "reference", "poc",
+  "**/.env", "**/.env.*", "!/.env.example", "**/.secrets", "**/.deploy", "**/.ssh",
+  "**/*.local", "**/*.local.conf", "**/*.auto-backups", "**/private", "**/backups",
+  "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.ppk", "**/*.db*", "**/*.sqlite*",
+  "**/id_rsa", "**/id_ed25519", "**/id_ecdsa", "**/known_hosts", "**/*.bak", "**/*.backup",
+  "**/checkin-????-??-??_????-??-??*.csv",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["checkin_app"]
 
@@ -68,4 +78,3 @@ include = [
   "/requirements*.lock", "/Dockerfile", "/compose.yaml", "/.env.example", "/.dockerignore",
   "/.github/workflows/ci.yml", "/.gitignore",
 ]
-exclude = ["**/__pycache__", "**/*.pyc", "reference", "poc"]

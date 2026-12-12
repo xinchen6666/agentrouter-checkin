@@ -11,6 +11,12 @@ htmlcov/
 *.pem
 *.p12
 *.pfx
+*.ppk
+.ssh/
+id_rsa
+id_ed25519
+id_ecdsa
+known_hosts
 *.bak
 *.backup
 backups/

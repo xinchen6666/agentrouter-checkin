@@ -2,7 +2,12 @@
 
 All notable changes to **agentrouter-checkin** are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-12
+
+### Upgrade notes
+- Back up the SQLite database and the original encryption key separately before the first start. Schema v4 migrates to v8. To roll back, restore the previous code, database and matching key together.
+- Scheduled health probes, daily digests and local backups are opt-in. Compose now respects `ENABLE_BACKGROUND_TASKS=false`.
+- Exclude private deployment files, keys, snapshots and downloaded account reports from source distributions.
 
 ### Added
 - **In-Console Admin Password & Username Update**: When console login is enabled, administrators can now update their password (and optionally username) directly from the sidebar's `#admin-password-drawer` (`POST /admin/password`). Verifies the current password with Argon2id, encrypts the new Argon2id hash into `app_settings["web:admin_auth"]` via `SecretBox` (surviving restarts while preserving `.env` emergency-recovery override), immediately invalidates all other device sessions, and rotates CSRF seamlessly.

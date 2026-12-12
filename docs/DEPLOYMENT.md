@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 >   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.12-slim \
 >   --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn \
 >   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
->   -t agentrouter-checkin:0.2.0 .
+>   -t agentrouter-checkin:0.3.0 .
 > docker compose up -d --no-build
 > ```
 
@@ -83,15 +83,19 @@ curl -fsS http://127.0.0.1:8000/healthz
 2. **写入仅 root 可读的令牌片段**（值必须与 `.env` 中的 `ADMIN_TOKEN` 一致）：
    ```bash
    sudo install -d -m 0755 /etc/nginx/snippets
-   python3 - <<'PY' | sudo tee /etc/nginx/snippets/checkin-admin-token.conf >/dev/null
+   sudo python3 - <<'PY'
    from pathlib import Path
-   for line in Path(".env").read_text().splitlines():
-       if line.startswith("ADMIN_TOKEN="):
-           token = line.split("=", 1)[1].strip()
-           print(f'proxy_set_header X-Admin-Token "{token}";')
-           break
+   import os, re, tempfile
+   dest = Path('/etc/nginx/snippets/checkin-admin-token.conf')
+   tokens = [line.split('=', 1)[1].strip() for line in Path('.env').read_text().splitlines()
+             if line.startswith('ADMIN_TOKEN=')]
+   if len(tokens) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{32,}', tokens[0]):
+       raise SystemExit('此示例仅支持自动生成的 URL-safe 令牌；其他格式请手动配置。')
+   with tempfile.NamedTemporaryFile(mode='w', dir=dest.parent, delete=False) as tmp:
+       os.fchmod(tmp.fileno(), 0o600)
+       tmp.write(f'proxy_set_header X-Admin-Token "{tokens[0]}";\n')
+   os.replace(tmp.name, dest)
    PY
-   sudo chmod 0600 /etc/nginx/snippets/checkin-admin-token.conf
    ```
 3. **启用站点配置**：
    - 将 `deploy/nginx.conf` 复制到 `/etc/nginx/sites-available/checkin.conf`（先检查宿主机已有虚拟主机，避免覆盖现有站点）。
@@ -272,11 +276,11 @@ AUTO_BACKUP_KEEP=7
 
 ### 6.3 版本升级与数据库迁移
 
-`v0.2.0` 标签是 schema v4；当前 `main` 使用 v8。两者的软件包版本号仍为 `0.2.0`，请用提交号核对源码，**不要只看镜像名**。本节假定使用 Git 克隆的 `main` 分支，且没有未提交改动。
+`v0.2.0` 标签使用 schema v4，`0.3.0` 使用 v8。早期主分支预览代码仍标为 `0.2.0`，部分数据库已经升级到 v8。请用提交号和 `doctor --skip-network` 核对实际版本，**不要只看镜像名**。本节假定使用 Git 克隆的 `main` 分支，且没有未提交改动。
 
 1. 记录 `git rev-parse HEAD`、当前镜像 ID 和配置。先等待正在执行的批次结束，按 6.1 生成并验证在线快照，转存到卷外，单独备份原主密钥和 `.env`。不要重新生成密钥或复制示例配置覆盖现有配置。
 2. 执行 `git pull --ff-only origin main`，核对[版本说明](RELEASE_NOTES.md)和配置差异。若不能快进，先解决本地差异再继续。确认 `ENABLE_BACKGROUND_TASKS` 的取值；新版本不再忽略显式的 `false`。
-3. 先执行 `docker compose build checkin`，构建成功后再 `docker compose stop checkin` 停止旧实例，最后执行 `docker compose up -d --no-build checkin`。不要使用 `down -v`，也不要让新旧进程同时使用同一个数据库。
+3. 先执行 `docker compose config --quiet` 校验配置，再执行 `docker compose build checkin`，构建成功后再 `docker compose stop checkin` 停止旧实例，最后执行 `docker compose up -d --no-build checkin`。不要使用 `down -v`，也不要让新旧进程同时使用同一个数据库。
 4. 启动时在一次写事务内补齐 v5–v8 结构、索引和账号元数据。旧 Session 到期时间只回填可确定的值，详见[4.2](#42-session-到期提醒与异常处理)。程序拒绝覆盖高于自身版本或无法识别的版本标识。启动失败时先核查日志、原密钥和备份，不要手改版本号。
 5. 检查 `docker compose ps`、`curl -fsS http://127.0.0.1:8000/healthz` 和 `docker compose exec -T checkin python -m checkin_app doctor --skip-network`，确认 schema 为 8，登录后核对账号、批次、站点与报表。后台功能按需单独验收。
 

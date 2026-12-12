@@ -1,7 +1,7 @@
 services:
   checkin:
     build: .
-    image: agentrouter-checkin:0.2.0
+    image: agentrouter-checkin:0.3.0
     restart: unless-stopped
     init: true
     env_file: .env

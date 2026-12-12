@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -22,6 +22,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run(command, cwd, env):
     subprocess.run([str(item) for item in command], cwd=cwd, env=env, check=True)
+
+
+def check_archive_paths(names):
+    """Reject accidental operator files without echoing private filenames to CI."""
+    private = {".ssh", ".deploy", ".secrets", "private", "backups", "id_ed25519", "id_ecdsa", "id_rsa", "known_hosts"}
+    for name in names:
+        path = PurePosixPath(name.lower())
+        if (path.is_absolute() or ".." in path.parts or private.intersection(path.parts)
+                or any(part.endswith(".auto-backups") for part in path.parts)
+                or (path.name.startswith(".env") and path.name != ".env.example")
+                or path.name.endswith((".key", ".pem", ".p12", ".pfx", ".ppk", ".bak", ".backup", ".local", ".local.conf"))
+                or path.match("*.db*") or path.match("*.sqlite*")
+                or path.match("checkin-????-??-??_????-??-??*.csv")):
+            raise ValueError("Private or unsafe file in distribution; audit locally before publishing")
 
 
 def main(argv=None):
@@ -38,11 +52,14 @@ def main(argv=None):
         archive = next((target / "dist").glob("*.tar.gz"))
         with zipfile.ZipFile(wheel) as stream:
             names = stream.namelist()
+            check_archive_paths(names)
             for required in ("LICENSE", "THIRD_PARTY_NOTICES.md", "HTMX-LICENSE.txt"):
                 assert any(name.endswith(required) for name in names), required
             assert not any(name.startswith(("poc/", "reference/", "docs/")) for name in names)
         with tarfile.open(archive) as stream:
             names = stream.getnames()
+            check_archive_paths(names)
+            assert any(name.endswith("/.env.example") for name in names)
             assert not any("/poc/" in name or "/reference/" in name or "/docs/FINAL_PLAN.md" in name for name in names)
             for required_doc in ("README.md", "CHANGELOG.md", "SECURITY.md", "docs/DEPLOYMENT.md", "docs/ARCHITECTURE.md", "docs/RELEASE_NOTES.md", "docs/WAF_FALLBACK.md", "docs/MAINTENANCE.md"):
                 assert any(name.endswith(required_doc) for name in names), required_doc
@@ -68,7 +85,7 @@ def main(argv=None):
         run([python, "-m", "pytest", "-q", "-o", "asyncio_mode=auto", "-o", "asyncio_default_fixture_loop_scope=function", "-o", "pythonpath=.", "tests"], test_root, environment)
         # Rebuild the sdist with no network/build isolation, then verify install.
         run([python, "-m", "pip", "install", "--no-deps", "--no-build-isolation", "--force-reinstall", archive], target, environment)
-        run([python, "-c", "from importlib.metadata import version; assert version('agentrouter-checkin') == '0.2.0'; from checkin_app.web.app import create_app; print('sdist install: ok')"], target, environment)
+        run([python, "-c", "from importlib.metadata import version; assert version('agentrouter-checkin') == '0.3.0'; from checkin_app.web.app import create_app; print('sdist install: ok')"], target, environment)
         run([python, "-m", "pytest", "-q", "-o", "asyncio_mode=auto", "-o", "asyncio_default_fixture_loop_scope=function", "-o", "pythonpath=.", "tests"], test_root, environment)
         print("Clean wheel/sdist verification passed:", target)
     finally:
