@@ -22,9 +22,13 @@
 
 管理台采用左侧固定导航 + 右侧工作区的仪表台布局，深色为主视觉，浅色同等精致；窄屏自动切换为顶栏与侧滑抽屉。
 
-| 运行概览（非对称 Bento） | 账号管理 |
+| 运行概览与奖励趋势（模拟数据 · [查看窄屏效果](docs/screenshots/dashboard-mobile.png)） | 账号管理（[多选与批量操作示例](docs/screenshots/selected-accounts.png)） |
 | :---: | :---: |
 | ![运行概览](docs/screenshots/dashboard.png) | ![账号管理](docs/screenshots/accounts.png) |
+| **收益报表 · [手机端分组排行](docs/screenshots/reports-mobile.png)** | **异常中心 · [手机端筛选](docs/screenshots/issues-mobile.png)** |
+| ![收益报表](docs/screenshots/reports.png) | ![异常中心](docs/screenshots/issues.png) |
+| **分组与标签 · 批量整理** | **站点连通性 · 手动检测** |
+| ![账号分组与标签](docs/screenshots/account-labels.png) | ![站点健康监测](docs/screenshots/site-health.png) |
 | **站点配置** | **通知设置** |
 | ![站点配置](docs/screenshots/sites.png) | ![通知设置](docs/screenshots/notifications.png) |
 | **Bot 绑定** | **管理员登录** |
@@ -39,13 +43,14 @@
 
 </details>
 
-> 截图使用隔离的演示数据，不含真实账号、凭据或服务器信息。
+> 截图使用隔离的演示数据，不含真实账号、凭据或服务器信息。部分历史界面以当前源码为准。
 
 ---
 
 > [!IMPORTANT]
-> **当前版本：`v0.2.0`（Python 模块名 `checkin_app` · 详细更新见 [发版说明](docs/RELEASE_NOTES.md) 与 [CHANGELOG](CHANGELOG.md)）**
-> 本版本完成了管理台视觉与交互全面重构、可选管理员登录页（Argon2id + 签名会话）、只读体检工具 `doctor`、每日可视化定时调度器、SQLite v4 索引优化与通知健康看板，并配套完整离线回归套件。浏览器 WAF 兜底仅预留默认关闭的安全契约；首次上线请按 **[生产部署与上线验收指南](docs/DEPLOYMENT.md)** 完成连通性探测与备份演练。
+> **本文对应 `main` 分支（数据库 schema v8），最新发布标签为 [v0.2.0](https://github.com/xinchen6666/agentrouter-checkin/tree/v0.2.0)（schema v4）。** 收益报表、批量整理、异常中心、日报、站点检测和自动备份是该标签之后的源码更新。详见[版本说明](docs/RELEASE_NOTES.md)和 [CHANGELOG](CHANGELOG.md)。
+>
+> **已有实例请先看[升级与回退步骤](docs/DEPLOYMENT.md#63-版本升级与数据库迁移)**，不要覆盖原配置或生成新主密钥。升级前分别备份数据库和密钥；自动备份、定时检测及日报默认关闭。
 
 ---
 
@@ -61,6 +66,8 @@
 | **全密文保险箱与代理隔离** | 密码、Session、Bot/通知密钥与含认证的账号/站点/Telegram 代理均由独立 `0600` Fernet 密钥加密；Telegram 不继承账号、站点或全局代理，页面与日志脱敏。 |
 | **事务级防竞争与崩溃恢复** | `BEGIN IMMEDIATE` + `credential_version` / `claim_token` 保护凭据与租约；提交中断按待核验 + 人工暂停收敛，未完成批次不自动续跑。 |
 | **非阻塞批次与清晰统计** | 先受理、后进度；不同站点并发，同站点随机间隔，全局最多 3 个 Runner。时间展示带站点 IANA 时区与 UTC 偏移；今日状态按账户去重，尝试次数与确认奖励单独统计。 |
+| **从概览定位账号** | 今日执行进度 = 有结果的账号数 / 全部账号数（含暂停），成功率 = 成功或已签账号数 / 有结果的账号数。每个账号只取当前站点今日最后一次结果。点击状态卡、未运行数量或站点表中的数字查看对应账号。筛选只影响列表，不改变「全部立即签到」的执行范围。 |
+| **7 / 30 天奖励趋势** | 以各站点的本地今天为终点，按相对天数合并已确认的奖励。悬停、点按或用键盘聚焦查看每日明细。未确认与确认零元、没有记录分开标记；后续补确认后更新相应业务日。 |
 | **可配置通知 + 中文 Bot** | Web 管理飞书文本/卡片与 Telegram 通知（默认 `always`，既有策略保留）、单次测试和显式清空。Bot 支持自然中文、立即受理/最终汇总、持久消息去重及 Web 明确批准的免手填 ID 绑定。 |
 | **可访问的本地前端** | 左侧导航 + 通透工作区的仪表台布局，深色 / 浅色 / 跟随系统三态（无闪烁、跨标签页同步），窄屏切换为顶栏与侧滑抽屉。减少动效适配、键盘跳转链接、页面内危险操作确认框（取消与 Esc 绝不发送请求）。后台轮询只刷新数据：不覆盖用户已勾选的授权、不重置已展开的进度列表、不打断正在阅读的提示；标签页隐藏时自动暂停轮询。全部图标、样式与动效本地托管，无 CDN、无内联脚本或样式。 |
 | **可选管理员登录页** | 配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后启用专属登录页：Argon2id 校验、签名且带有效期的 `HttpOnly` 会话 Cookie、登录后轮换 CSRF、失败限速与统一模糊提示。反代 `X-Admin-Token` 通道保持不变，可与登录页并存。 |
@@ -81,7 +88,7 @@
 
 ```mermaid
 flowchart LR
-    Admin(["管理员浏览器"]) == "HTTPS + Basic Auth" ==> Nginx["Nginx / Caddy 反代<br/>注入 X-Admin-Token"]
+    Admin(["管理员浏览器"]) == "HTTPS" ==> Nginx["Nginx / Caddy 反代<br/>前置鉴权并注入令牌，或剥离令牌使用内置登录"]
     Nginx == "127.0.0.1:8000" ==> Web["FastAPI + 本地 HTMX<br/>CSRF / CSP 防护"]
     BotUser(["飞书 / Telegram 客户端"]) <== "飞书 WS 长连接 / TG 轮询" ==> Bot["BotAdminGate +<br/>持久去重 CommandRouter"]
 
@@ -130,7 +137,9 @@ agentrouter-checkin/
 git clone https://github.com/xinchen6666/agentrouter-checkin.git
 cd agentrouter-checkin
 
-cp .env.example .env
+# 仅限全新部署；已有实例请保留原配置、数据卷和密钥。
+umask 077
+cp -n .env.example .env
 chmod 600 .env
 python3 - <<'PY'
 from pathlib import Path
@@ -200,11 +209,11 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 第 4 步（可选）：启用管理员登录页
 
-若希望使用内置专属登录页而非浏览器原生 Basic Auth 弹窗，可在 `.env` 中同时配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`：
+若希望使用管理台登录页而非浏览器 Basic Auth 弹窗，请在交互式终端中生成密码哈希（不要使用 `-T`），然后在 `.env` 中同时配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH`：
 
 ```bash
 # 使用 getpass 交互式生成 Argon2id 哈希，避免明文密码留存 shell 历史；切勿提交进版本库
-docker compose exec -T checkin python -c \
+docker compose exec checkin python -c \
   "import getpass; from argon2 import PasswordHasher; print(PasswordHasher().hash(getpass.getpass('Admin password: ')))"
 ```
 
@@ -215,7 +224,9 @@ ADMIN_PASSWORD_HASH='$argon2id$v=19$m=65536,t=3,p=4$...'
 SESSION_TTL_SECONDS=43200
 ```
 
-配置后执行 `docker compose up -d --force-recreate checkin` 生效。登录成功签发签名且带有效期的 `HttpOnly` 会话 Cookie 并轮换 CSRF；连续失败按来源限速，错误提示统一模糊。`X-Admin-Token` 通道继续有效，两者可并存；若完全切换至登录页，请按 [deploy/Caddyfile.example](deploy/Caddyfile.example) 或 [部署手册 3.3](docs/DEPLOYMENT.md) 移除反代 `basic_auth` 与令牌注入并剥离客户端 `X-Admin-Token`。
+配置后执行 `docker compose up -d --force-recreate checkin` 生效。登录成功签发签名且带有效期的 `HttpOnly` 会话 Cookie 并轮换 CSRF；连续失败按来源限速，错误提示统一模糊。`X-Admin-Token` 通道继续有效，两者可并存；若完全切换至登录页，请按 [deploy/Caddyfile.example](deploy/Caddyfile.example) 或 [部署手册 3.3](docs/DEPLOYMENT.md#33-可选启用管理员账号登录页) 移除反代 `basic_auth` 与令牌注入并剥离客户端 `X-Admin-Token`。
+
+启用后可从侧栏管理员卡片修改账号名和密码，其他设备的管理台会话会失效。变更会保存在数据库中；如需恢复，重新生成哈希、更新 `.env` 并**重新创建容器**，仅重启旧容器不会加载新配置。
 
 ---
 
@@ -232,7 +243,7 @@ SESSION_TTL_SECONDS=43200
 3. 回管理台 **账号管理** 页面 → 站点选 `AnyRouter` → 推荐认证自动为 **Session Cookie** → 粘贴 Cookie / cURL / Cookie JSON。JSON 支持数组、`cookies` 包装对象与字符串键值映射；保留 domain/path/secure/hostOnly/到期属性，拒绝第三方和歧义重复数据。cURL 可提取 Cookie 与 `new-api-user`；**纯数据解析，绝不执行命令、脚本或导入 localStorage**。
 
 > [!WARNING]
-> 请务必复制发往 **`anyrouter.top` 本站** 的请求 Cookie，**切勿粘贴 `linux.do` 或 `github.com` 域名的第三方登录 Cookie**。当上游 Session 过期返回 `401/403` 时，账号会自动转入 `人工暂停（manual_hold）` 并推送告警，在网页更新凭据后点击 **解除人工暂停** 即可恢复。
+> 请务必复制发往 **`anyrouter.top` 本站** 的请求 Cookie，**切勿粘贴 `linux.do` 或 `github.com` 域名的第三方登录 Cookie**。当上游 Session 过期返回 `401/403` 时，账号会自动转入 `人工暂停（manual_hold）`，通知按渠道策略发送。在网页更新凭据后点击 **解除人工暂停** 即可恢复。
 
 ### 3. 代理与内置站点运行设置
 - **优先级**：`账号独立代理 (proxy_override)` ＞ `站点默认代理 (proxy_url)` ＞ `服务器直连`。
@@ -241,10 +252,43 @@ SESSION_TTL_SECONDS=43200
 - **自定义站点**：点击右上角 **添加自定义站点**（抽屉表单），或用卡片上的 **编辑自定义站点** 修改已保存的主备域、时区、协议与退出方法；未展示的高级协议字段保持原值，代理始终只写。内置站点不能改主备域或删除；自定义站点有关联账号、历史记录或活跃任务时拒绝删除，保留历史归日与核验证据，需要停用时使用启停控制。
 - **活跃目标保护**：排队/执行中的批次目标不能删除或更换凭据、auth、站点关联/地址、协议与代理；须等任务完成或完成中断恢复。普通账号/站点暂停仍可阻止尚未开始的请求，不会撤回已提交动作。
 
-### 4. 手动任务与历史核查
+### 4. 站点连通性检测
+- 在 **站点配置** 中点击已启用站点的「立即检测」，查看公开接口是否可达、耗时、HTTP 状态、连续异常次数、最近成功时间和额度换算差异。检查时间按北京时间展示；打开或刷新页面只读取上次结果，不发送检测请求。
+- 只对该站点的主域名发送一次 `GET /api/status`，使用站点代理或直连，不使用账号代理、Cookie 或令牌，不跟随跳转、不重试、不登录、不签到。30 秒内复用同一站点的结果。**可达不代表账号有效；检测失败也不会自动停站或暂停账号。**
+- 自动检测默认关闭。按需设置 `SITE_HEALTH_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重建容器后默认每 30 分钟检测一次。超过设置间隔的结果会标记为过期，修改站点配置后重新检测。
+
+### 5. 分组、标签和批量整理
+- 新增或编辑账号时可指定一个分组（最多 32 个字符），添加最多 8 个标签（每个最多 24 个字符），用中英文逗号或顿号分隔。标签不区分大小写，重复时保留首次写法。**这些是明文管理信息，请勿填写密码、令牌或代理凭据。**
+- 例：先选「日常」分组和「月付」标签，再选「正常启用」，点击「全选当前可见」。此时可点「选中签到」，也可用「分组与标签」移入、移出分组，添加、移除指定标签或清空标签。未分组和无标签账号可单独筛选。
+- 批量整理只改变分组或标签，不改下次计划时间、启停状态和人工暂停。若任何一项已过期或添加后超出标签上限，整批都不会写入。移动最后一个匹配的账号后，筛选保持不变，请切换到新分组或「全部分组」查看。
+
+### 6. 手动任务与历史核查
+- **只操作部分账号**：在账号管理页筛选后逐个勾选，或点「全选当前可见」，再选「选中签到」「批量暂停」或「批量恢复」。确认框会列出账号编号、名称和站点。单次最多选 100 个，超过时请缩小筛选范围或逐个勾选。筛选掉的账号不会暗中保留勾选。页首「全部立即签到」仍面向**全部可执行账号**，不受勾选或筛选影响。
+- 批量启停只改变普通启用状态，不解除人工暂停，不撤回已提交的请求。若所选账号已被修改、删除或重新创建，整组操作会被拒绝，请刷新后重新选择。选中签到中，已暂停、人工暂停和站点已停用的账号仍会列入回执，但不会发送签到请求。
 - 单账号与批量签到均先持久受理并返回进度；请求 ID 去重，响应不明时先查询已有任务，不连续新建提交。暂停、停站、人工暂停、已在运行和已签到分别显示真实结果，不把跳过当成功。
+- 从侧栏或账号页进入 **批次任务**（`/batches`），按批次状态和来源组合筛选，每页 20 条。点击受理时间查看当时的账号编号、站点、结果、确认奖励和时间，每页 50 个账号。批次时间统一标为 UTC，账号历史按站点当地时间展示。
+- 当前页有排队或执行中的批次时，每 5 秒更新一次结果，结束后停止。刷新和翻页只读，不会重新签到。**批次已完成不代表全员成功**；如果显示“已中断”，请先核验运行历史。这里只列出已受理的批次，不是所有定时签到流水。
+- [多选账号截图](docs/screenshots/selected-accounts.png) · [批次任务截图](docs/screenshots/batches.png) · [手机端详情](docs/screenshots/batch-detail-mobile.png)（模拟数据）
 - 账号行只直接露出 **签到** 与历史 / 编辑图标；**暂停 / 恢复**、**解除人工暂停**、**删除** 收纳在 **更多操作** 菜单中。
 - 账号历史提供只读状态筛选及分页（每页最多 100 条），保留逐次核验证据和请求 Trace；账号列表仅返回最新运行摘要。概览提供最多 8 个异常账号的历史/编辑入口。
+
+### 7. 异常中心与 Session 到期提醒
+
+- 在侧栏或概览中打开 **异常中心**（`/issues`），点击分类，再选择站点筛选。每页 20 个账号，含已暂停账号。人工暂停、待核验或需人工、运行失败、已到期和 7 天内到期可以重叠，同一账号只计一次。普通暂停本身不是异常。
+- 提醒只针对使用本站 `session` Cookie 登录的账号。可导入带到期时间的浏览器 JSON（Unix **秒**）或含 `Expires` / `Max-Age` 的 `Set-Cookie`。按站点时区显示截止时间。请求头、cURL 或无固定期限的会话可能只显示「有效期未知」；点击该入口单独查看。**不根据签发时间推算，不使用挑战 Cookie 的时间，也不判断密码或访问令牌的寿命。**
+- Cookie 期限不是登录成功的保证。先查看历史和站点流水，再更新凭据；如有人工暂停，核查后在账号「更多操作」中显式解除。页面不会自动登录、补签或恢复账号。旧编辑窗口提交凭据时如遇账号已变更，请刷新后再操作。
+- [桌面端示例](docs/screenshots/issues.png) · [手机端筛选示例](docs/screenshots/issues-mobile.png)（模拟数据）
+
+### 8. 收益报表、签到日历与 CSV
+
+从概览或侧栏打开 **收益报表**（`/reports`），选择月份与站点。全部站点默认打开北京时间所在月，单站点的「本月」按本站时区确定。不同站点的同一业务日期合并到同一个日历格，不重新按 UTC 切日。
+
+- **月度对比**：只累计已确认奖励。环比 =（所选月 − 上月）÷ 上月；任一月没有确认金额或上月为零时显示 `—`。进行中的月份用已有记录与上月整月对比，不预测月底收入。
+- **签到日历**：点击日期或用方向键切换，查看尝试次数、成功、失败、待核验及奖励。一个账号日指一个账号在一个站点有记录的一天。例如先确认 $5，随后重跑失败：尝试 2 次，成功率分母计 1、分子计 0，已确认奖励仍为 $5。没有记录的日期不算失败。
+- **找出长期不稳定的账号**：选「按账号」和「累计成功率从低到高」，再看每项的成功数与样本数。累计统计截至所选月末，排行只列当月有记录的项目。也可按站点或当前分组汇总；改分组后，历史数据随当前分组展示。账号迁站前后的记录分别归到原站和新站。
+- **下载明细**：在「导出 CSV」里单独设置起止日期和站点，点击「下载明细」。默认导出所选整月，不受排行页码或排序限制。每个账号日一行，最多 366 个自然日（含首尾）、10,000 个账号日。未确认金额留空，确认零元记为 `0`。CSV 包含账号名和当前分组，请勿公开分享。
+
+[桌面月报](docs/screenshots/reports.png) · [手机端分组排行](docs/screenshots/reports-mobile.png)（模拟数据）
 
 ---
 
@@ -283,11 +327,29 @@ SESSION_TTL_SECONDS=43200
 
 ---
 
+## 📊 每日汇总通知
+
+在 **通知设置 → 修改配置 / 策略 → 每日汇总** 中按渠道设置。新建和已有渠道均默认关闭；自动投递需要 `ENABLE_BACKGROUND_TASKS=true`，不需要再配置定时器。
+
+| 发送方式 | 单条通知 | 日报 |
+| :--- | :--- | :--- |
+| 关闭（默认） | 沿用原推送策略 | 不发 |
+| 单条通知 + 日报 | 沿用原推送策略 | 每天一份，不受单条策略限制 |
+| 仅发日报 | **连异常告警也不单独发送** | 每天一份 |
+
+如果希望失败时马上知道，正常时只看一条汇总，选择 **仅异常 / 待核验** 和 **单条通知 + 日报**。手动测试通知不受日报模式限制。
+
+- **时间**：默认北京时间 `21:00`，可以修改。如果启用、重新启用或改时的时候已过目标分钟，从次日开始。服务重启后只补当天到点但未生成的日报，不补前几天；已生成的日报不会因改时再生成一次。
+- **内容**：截至生成时，按各站点的当地日期统计执行进度、成功率、尝试次数、已确认奖励和最多 8 个异常账号编号。如有 Session 已到期或将在 7 天内到期，附上两项账号数量，不单独发送到期推送。没有运行记录也会发日报；无记录、金额待确认和确认零奖励分别展示，不带账号名、凭据和原始错误。
+- **重试**：失败时重试原快照，不重新签到。北京时间跨日即停止投递旧日报。停用渠道、关闭日报或更换接收目标会取消尚未发出的日报重试；已交给平台的请求无法撤回。
+
+---
+
 ## ⚙️ 环境变量参考
 
 | 变量名 | 必填 | 默认值 | 用途说明 |
 | :--- | :---: | :--- | :--- |
-| `ADMIN_TOKEN` | **是** | — | ≥32 位高熵随机令牌，须与 Nginx 注入的 `X-Admin-Token` 完全一致 |
+| `ADMIN_TOKEN` | **是** | — | 始终必填，建议至少 32 位随机令牌。使用前置鉴权时须与反代注入的 `X-Admin-Token` 一致 |
 | `ADMIN_USERNAME` | 否 | 空 | 管理员登录账号；与 `ADMIN_PASSWORD_HASH` 同时配置才启用登录页 |
 | `ADMIN_PASSWORD_HASH` | 否 | 空 | 管理员密码的 Argon2id 哈希（本地生成，勿提交明文或哈希入库） |
 | `SESSION_TTL_SECONDS` | 否 | `43200` | 登录会话有效期（秒），范围 `300`–`604800` |
@@ -295,7 +357,12 @@ SESSION_TTL_SECONDS=43200
 | `DB_URL` | 否 | `sqlite:////app/data/checkin.db` | SQLite WAL 数据库连接串 |
 | `SECRET_KEY_PATH` | 否 | `/app/.secrets/credential.key` | Fernet 主密钥文件路径（权限必须为 `0600`，**务必与数据库分开异地备份**） |
 | `INSTANCE_LOCK_PATH` | 否 | `/app/data/.web.lock` | 单实例排他 `flock` 锁文件路径 |
-| `ENABLE_BACKGROUND_TASKS` | 否 | `true` | 是否启动调度器、Outbox 分发器与 Bot 连接（离线探针/测试时置 `false`） |
+| `ENABLE_BACKGROUND_TASKS` | 否 | `true` | 调度器、Outbox 分发器、Bot 连接、定时站点检测和自动备份的总开关；手动操作不受此开关限制 |
+| `SITE_HEALTH_ENABLED` | 否 | `false` | 自动检查已启用站点的主域名公开状态接口；需同时开启后台任务 |
+| `SITE_HEALTH_INTERVAL_MINUTES` | 否 | `30` | 检测间隔及结果过期时间，5–1440 分钟 |
+| `AUTO_BACKUP_ENABLED` | 否 | `false` | 启用每日 SQLite 在线快照，需同时打开后台任务；只支持普通本地 SQLite 文件 |
+| `AUTO_BACKUP_TIME` | 否 | `03:00` | 北京时间，24 小时制 `HH:MM` |
+| `AUTO_BACKUP_KEEP` | 否 | `7` | 保留最近 1–365 份自动快照；新快照成功发布后才轮换旧文件 |
 | `NOTIFY_STRATEGY` | 否 | `always` | 新环境渠道默认每次推送；支持 `fail_only` / `on_change`。未显式配置时保留既有渠道策略，Web 管理后配置权威 |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | 否 | 空 | 飞书自建应用凭证（长连接收指令 + 应用卡片通知，须成对配置） |
 | `FEISHU_CHAT_ID` / `FEISHU_OPEN_ID` | 否 | 空 | 飞书应用主动通知接收群 `chat_id`（优先）或个人 `open_id` |
@@ -308,7 +375,9 @@ SESSION_TTL_SECONDS=43200
 
 ## 🛡️ 备份、验证与深入文档
 
-- **SQLite 在线热备（自动处理 WAL 检查点与完整性校验）**：
+- **升级至 schema v8**：先手工备份 SQLite 数据库并单独备份原主密钥，确认旧实例退出后再启动新版本。首次新增到期时间列时，使用原密钥分批读取旧 Session，回填可确定的绝对到期时间；未知条目保留为空，不为回填改写密文。从 v6 或更早升级还会新增账号分组、标签和站点最新检测表；已有账号默认未分组、无标签。从 v5 或更早升级还会补齐账号选择版本，从 v4 或更早升级还会新增日报投递表和批次时间索引。不会自动开启定时检测、日报或备份。Compose 现在遵循 `ENABLE_BACKGROUND_TASKS`，如曾设置为 `false`，请在升级前确认是否仍要关闭后台任务。
+- **可选每日自动备份**：设置 `AUTO_BACKUP_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重新创建容器后生效。默认北京时间 03:00 生成快照、保留最近 7 份。晚启动只补当天，复制或校验失败不清理旧快照。默认容器目录 `/app/data/checkin.db.auto-backups/` 与数据库同卷，**不包含主密钥，不能替代异地备份和升级前手工备份**。详见[部署与恢复说明](docs/DEPLOYMENT.md#61-在线一致性备份)。
+- **手工 SQLite 在线热备（包含已提交的 WAL 数据并校验完整性）**：
   ```bash
   snapshot="agentrouter-checkin-$(date -u +%Y%m%dT%H%M%SZ).db"
   docker compose exec -T checkin python /usr/local/bin/checkin-backup --output "/app/data/backups/$snapshot"
@@ -330,7 +399,7 @@ SESSION_TTL_SECONDS=43200
   python3.12 -m venv .venv
   .venv/bin/pip install --require-hashes --only-binary=:all: -r requirements-dev.lock
   .venv/bin/pip install --no-deps --no-build-isolation -e .
-  .venv/bin/pytest -q                           # 运行当前完整离线回归套件；最新实测见发布说明
+  .venv/bin/pytest -q                           # 运行当前完整离线回归套件；可选浏览器测试见部署手册 3.4
   .venv/bin/python scripts/check_release.py     # 全新虚拟环境检验 wheel + sdist 构建与安装
   ```
 
@@ -339,7 +408,7 @@ SESSION_TTL_SECONDS=43200
 - **[技术架构说明 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)**：分层职责、五态签到状态机、`F01–F07` 并发与崩溃恢复机制解析
 - **[飞书与 Telegram 机器人配置教程](docs/BOT_SETUP.md)**：当前部署的通知推送、聊天指令、发现码绑定、群聊与常见问题
 - **[数据库保守维护指南](docs/MAINTENANCE.md)**：只读预览、经备份确认的有界 Trace/临时记录清理、永久去重账本保留及 WAL/PASSIVE 边界
-- **[界面截图 (`docs/screenshots/`)](docs/screenshots/)**：概览、账号、站点、通知、绑定、登录页与移动端预览
+- **[界面截图 (`docs/screenshots/`)](docs/screenshots/)**：概览、批次、报表、异常中心、站点及移动端预览
 - **[版本发布说明 (`docs/RELEASE_NOTES.md`)](docs/RELEASE_NOTES.md)** & **[变更日志 (`CHANGELOG.md`)](CHANGELOG.md)**
 - **[安全策略与威胁边界 (`SECURITY.md`)](SECURITY.md)**
 

@@ -21,6 +21,8 @@
 > **切勿直接 `cp checkin.db` 复制运行中的 WAL 数据库。**
 > SQLite 在 WAL 模式下，已提交事务可能仍位于同目录的 `checkin.db-wal` 中；仅复制主 `.db` 文件会丢失最近提交或得到不一致快照。
 
+每日自动快照的保留份数由备份任务单独控制；维护脚本不轮换快照，也不检查异地备份。详见[备份与恢复指南](DEPLOYMENT.md#61-在线一致性备份)。
+
 ### 推荐方式 A：使用内置在线热备工具（支持运行中 WAL 一致性快照）
 
 内置 [deploy/backup.py](../deploy/backup.py)（容器内路径 `/usr/local/bin/checkin-backup`）使用 SQLite Online Backup API 合并 WAL 并执行 `PRAGMA integrity_check`：
@@ -56,13 +58,14 @@ chmod 600 "./$snapshot"
 | `bot_binding_requests` | `--binding-request-retention-days 7` | 删除已过期且超期的 `issued` / `rejected` / `approved` 及已过期超期的 `pending` | **绝不删除有效未过期的 `pending` 审批**或未过期的 `issued` 邀请 |
 | `bot_bindings` | `--binding-placeholder-retention-days 1` | 仅删除 `enabled = 0` 且 `binding_code IS NOT NULL` 且已过期超期的未消费占位行 | **绝不删除已启用绑定、已停用真实绑定（`binding_code IS NULL`）或未过期占位行** |
 
-### 永久保留（绝不删除）
+### 维护工具不删除的记录
 
-以下表在任何参数下均**永久保留、零删除**，以守住系统核心防重放与配置权威不变量：
+下列记录**不由本维护工具删除**，以守住系统核心防重放与配置权威不变量：
 
 - **`bot_messages`**：永久保留消息去重账本，防止飞书/Telegram 重投导致重复执行写指令。
 - **`batch_runs` / `batch_items`**：永久保留批次 `request_key` 去重与公开批次快照，防止旧操作 ID 被重放。
-- **`app_settings`**：永久保留 `schema_version`、Telegram 轮询 offset、通知环境种子映射与删除 tombstone，防止重启复活已删渠道或重复消费消息。
+- **`daily_digests` / `site_health`**：维护工具不清理日报快照或站点检测结果。日报与单条通知分表保存；站点仅保留最新检测，修改配置会使旧结果失效。
+- **`app_settings`**：保留管理员改密记录、`schema_version`、Telegram 轮询 offset、通知环境种子映射与删除 tombstone，防止重启复活已删渠道或重复消费消息。
 - **`sites` / `accounts` / `notify_channels` 及 `run_logs` 全部行**：完整保留。
 
 ---
