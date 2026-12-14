@@ -2,6 +2,16 @@
 
 All notable changes to **agentrouter-checkin** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Keep all eight navigation entries reachable on short screens. Prevent background scrolling while the mobile menu is open and restore focus when the password drawer closes.
+- Align account filters on small screens and increase the touch targets for theme and administrator controls.
+
+### Changed
+- Show read-only schedule configuration for daily SQLite backups, site health checks and per-channel digests. No new settings, background jobs, database migrations or changes to reward verification.
+- Refresh all interface previews from isolated SSR fixtures. Exercise dark and light themes at four viewport sizes in the optional Chromium suite.
+
 ## [0.3.0] - 2026-12-12
 
 ### Upgrade notes

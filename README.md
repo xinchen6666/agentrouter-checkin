@@ -2,9 +2,11 @@
 
 # agentrouter-checkin
 
-**管理自己的 AgentRouter、AnyRouter 与兼容 NewAPI 账号，按站点流水核对每日签到奖励。**
+**自托管的多站点签到管理台，适用于个人的 AgentRouter、AnyRouter 和兼容 NewAPI 账号。**
 
-一个自托管的单实例 Web 管理台：定时签到、批量操作、异常排查、月度报表，以及可选的飞书和 Telegram 通知。使用 FastAPI、SQLite WAL 和本地 HTMX，不依赖外部前端 CDN。
+按站点时区安排签到，在异常中心排查失败与即将过期的会话，用月度报表核对奖励。系统只把站点流水能确认的金额计入收益；提交结果不明确时先查证，不盲目重试。
+
+单实例 Docker Compose 部署 · FastAPI + SQLite WAL · 本地 HTMX · 可选飞书与 Telegram 通知
 
 [![CI Status](https://github.com/xinchen6666/agentrouter-checkin/actions/workflows/ci.yml/badge.svg)](https://github.com/xinchen6666/agentrouter-checkin/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/xinchen6666/agentrouter-checkin?include_prereleases&label=Release&color=0d9488)](https://github.com/xinchen6666/agentrouter-checkin/releases)
@@ -20,7 +22,9 @@
 
 ## 从这里开始
 
-**当前源码：v0.3.0 · SQLite v8**　[发版说明](docs/RELEASE_NOTES.md) · [更新日志](CHANGELOG.md) · [已发布版本](https://github.com/xinchen6666/agentrouter-checkin/releases)
+**稳定版：[v0.3.0](https://github.com/xinchen6666/agentrouter-checkin/releases/tag/v0.3.0) · SQLite v8**　[发布说明](docs/RELEASE_NOTES.md) · [更新日志](CHANGELOG.md) · [全部版本](https://github.com/xinchen6666/agentrouter-checkin/releases)
+
+`main` 在稳定版基础上改进了矮屏导航、移动端筛选和定时任务状态提示。下方截图对应主分支；原有发布包不包含这些改动。升级前请核对提交号并备份。
 
 | 使用场景 | 建议入口 |
 | --- | --- |
