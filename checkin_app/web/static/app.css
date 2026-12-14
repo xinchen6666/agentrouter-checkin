@@ -200,10 +200,13 @@ small{font-size:.8rem;color:var(--muted)}
   position:fixed;
   inset:0 auto 0 0;
   width:var(--sidebar-w);
+  max-height:100dvh;
   display:flex;
   flex-direction:column;
   gap:18px;
-  padding:18px 14px 14px;
+  padding:18px 14px max(14px,env(safe-area-inset-bottom));
+  overflow-y:auto;
+  overscroll-behavior:contain;
   background:var(--surface-1);
   border-right:1px solid var(--line);
   box-shadow:inset -1px 0 0 var(--hairline);
@@ -229,9 +232,15 @@ small{font-size:.8rem;color:var(--muted)}
    .icon-btn so it wins regardless of stylesheet order. */
 .sidebar-close{display:none !important}
 
-.sidebar-nav{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-height:0;overflow-y:auto}
+/* Only the links scroll. Keep the theme and account actions reachable. */
+.sidebar-head,.sidebar-foot{flex:none}
+.sidebar-nav{
+  display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-height:48px;
+  overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
+  scroll-padding-block:4px;
+}
 .sidebar-nav a{
-  position:relative;
+  position:relative;flex:none;min-height:42px;
   display:flex;align-items:center;gap:10px;
   padding:9px 11px;border-radius:var(--radius-sm);
   color:var(--muted);font-size:.88rem;font-weight:550;
@@ -242,7 +251,7 @@ small{font-size:.8rem;color:var(--muted)}
   background:var(--accent-soft);color:var(--accent);font-weight:650;
 }
 .sidebar-nav a[aria-current]::before{
-  content:"";position:absolute;left:-14px;top:8px;bottom:8px;width:3px;
+  content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;
   border-radius:0 3px 3px 0;background:var(--accent);
 }
 .nav-icon{width:17px;height:17px;opacity:.85}
@@ -291,7 +300,9 @@ small{font-size:.8rem;color:var(--muted)}
 .admin-name{font-size:.82rem;font-weight:650;color:var(--text-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .admin-role{font-size:.69rem;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .admin-actions{display:flex;align-items:center;gap:2px;flex:0 0 auto}
-.admin-logout{margin:0;flex:0 0 auto}
+.admin-logout{display:flex;margin:0;flex:none}
+.admin-actions .icon-btn{width:40px;height:40px}
+.sidebar .theme-seg-btn{min-height:44px}
 
 .app-body{
   flex:1 1 auto;min-width:0;
@@ -1411,12 +1422,17 @@ pre{
   .delivery-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:860px){
+  body.has-open-nav{overflow:hidden}
   .sidebar{
+    width:min(284px,100%);
+    visibility:hidden;
     transform:translateX(-100%);
-    transition:transform var(--dur-3) var(--ease-out);
+    transition:transform var(--dur-3) var(--ease-out),visibility 0s var(--dur-3);
     box-shadow:var(--shadow-3);
   }
-  .sidebar.is-open{transform:translateX(0)}
+  .sidebar.is-open{visibility:visible;transform:translateX(0);transition-delay:0s}
+  .sidebar-nav a{min-height:44px}
+  .sidebar .icon-btn,.mobile-bar .icon-btn{width:44px;height:44px}
   .sidebar-close{display:inline-flex !important}
   .app-body{margin-left:0}
   .mobile-bar{
@@ -1446,6 +1462,9 @@ pre{
   .site-facts{grid-template-columns:1fr}
   .bento-matrix{grid-template-columns:1fr 1fr}
   .toolbar{padding:10px}
+  .accounts-panel .filter-chip-group{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  #account-scope,.label-filters{flex-basis:100%}
+  .label-filters select{max-width:100%}
   .toolbar-meta{margin-left:0;width:100%}
   .search-field-wrap{max-width:none;flex-basis:100%}
   .filter-input{max-width:none}
@@ -1461,6 +1480,18 @@ pre{
   .button,button,.btn,.icon-btn,.menu-trigger{min-height:40px}
   .menu-trigger{width:40px;height:40px}
   input,select,textarea{font-size:1rem}
+}
+
+@media(max-height:640px){
+  .sidebar{gap:10px;padding-block:10px max(10px,env(safe-area-inset-bottom))}
+  .sidebar-foot{gap:8px}
+  .sidebar-label{margin-bottom:4px}
+  .sidebar .theme-seg-btn{flex-direction:row;gap:4px}
+  .sidebar .admin-card{padding-block:5px}
+}
+/* At extreme zoom or landscape heights, scroll one rail instead of trapping a tiny nested scroller. */
+@media(max-height:280px){
+  .sidebar-nav{flex:none;overflow:visible}
 }
 
 /* ---------- Reduced motion ---------- */

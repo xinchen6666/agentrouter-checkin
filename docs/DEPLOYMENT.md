@@ -157,7 +157,9 @@ CHECKIN_PLAYWRIGHT_MODULE=/absolute/path/to/external/node_modules/playwright \
   .venv/bin/python -m pytest -q -s tests/test_web_frontend.py::test_frontend_browser_smoke
 ```
 
-必要时可通过 `CHECKIN_CHROMIUM_EXECUTABLE` 指定可执行文件，通过 `CHECKIN_BROWSER_OUTPUT_DIR` 指定截图目录。未设置 Playwright 路径时只跳过这项可选浏览器检查；离线 [JavaScript 行为测试](../tests/frontend/behaviour.test.cjs) 仍由常规测试执行。
+必要时可通过 `CHECKIN_CHROMIUM_EXECUTABLE` 指定可执行文件。未设置 Playwright 路径时只跳过这项可选浏览器检查；离线 [JavaScript 行为测试](../tests/frontend/behaviour.test.cjs) 仍由常规测试执行。
+
+更新 README 截图时，先准备中文字体，将 `CHECKIN_BROWSER_OUTPUT_DIR` 设为仓库外的空临时目录，再执行上述检查。[预览脚本](../tests/frontend/preview.cjs) 会用同一份模拟数据生成 `preview/` 子目录，并在深浅两种主题下检查 8 个导航入口、低高度视口和管理员按钮。只在测试通过、人工核对图中没有真实信息后，将 `preview/` 中的 PNG 整组更新到 `docs/screenshots/`；不要复制其他调试输出或夹具。
 
 ---
 

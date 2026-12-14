@@ -10,6 +10,24 @@
   {% if _summary and _summary.get('unassigned_failed', 0) > 0 %}
     <p class="error" role="alert">近 24 小时有 {{ _summary.unassigned_failed }} 条通知因无可用或已删除渠道投递失败（错误码：<code>no_enabled_channel</code> / <code>channel_deleted</code>）。请确认已启用至少一个通知渠道；通知失败不会重新触发签到。</p>
   {% endif %}
+  {% set daily = channels|selectattr('daily_mode', 'in', ('extra', 'only'))|list %}
+  {% set active_daily = daily|selectattr('enabled')|list|length %}
+  <div class="health-intro">
+    <strong>定时日报</strong>
+    {% if not daily %}
+      <span class="badge">未启用</span>
+      <small>在渠道的「每日汇总」中选择发送方式和时间，详见部署手册 §5.3。</small>
+    {% elif not active_daily %}
+      <span class="badge">已暂停</span>
+      <small>配置了日报的渠道均已停用。</small>
+    {% elif not request.app.state.settings.background_tasks_enabled %}
+      <span class="badge">已暂停</span>
+      <small>{{ active_daily }} 个渠道已配置日报，后台任务已关闭。</small>
+    {% else %}
+      <span class="badge ok">已启用 · {{ active_daily }} 个渠道</span>
+      <small>按各渠道的北京时间发送，不受单条通知策略限制。</small>
+    {% endif %}
+  </div>
   <div class="channel-gallery">
     {% for channel in channels %}
       {% set delivery = channel.delivery if channel.delivery is defined and channel.delivery else {'sent': 0, 'suppressed': 0, 'pending': 0, 'failed': 0, 'last_error': none, 'last_failed_at': none, 'next_retry_at': none} %}

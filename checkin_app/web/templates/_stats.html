@@ -35,6 +35,15 @@
     <span>今日运行 <b class="num">{{ stats.run_count }}</b> 次</span>
     <span>账号 <b class="num">{{ stats.total_accounts }}</b> 个</span>
     <a href="/accounts?today=not_run">今日未运行 <b class="num">{{ stats.not_run }}</b> 个</a>
+    {% if request is defined %}
+      {% set config = request.app.state.settings %}
+      <span>每日自动备份：
+        {%- if not config.auto_backup_enabled %}未启用（见部署手册 §6.1）
+        {%- elif not config.background_tasks_enabled %}已暂停（后台任务已关闭）
+        {%- else %}已启用 · 北京时间 {{ config.auto_backup_time }}
+        {%- endif %}
+      </span>
+    {% endif %}
     <details class="stats-meta-actions">
       <summary class="hint-trigger" aria-label="统计口径说明" title="统计口径说明">i</summary>
       <div class="hint-popover">

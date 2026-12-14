@@ -6,7 +6,15 @@
   {% if health_available %}
     <div class="health-intro">
       <strong>站点连通性</strong>
-      <span class="badge {{ 'ok' if health_interval else '' }}">{{ '每 ' ~ health_interval ~ ' 分钟自动检测' if health_interval else '仅手动检测' }}</span>
+      {% if health_interval %}
+        <span class="badge ok">每 {{ health_interval }} 分钟自动检测</span>
+      {% elif request.app.state.settings.site_health_enabled %}
+        <span class="badge">自动检测已暂停 · 仅手动检测</span>
+        <small>后台任务已关闭。</small>
+      {% else %}
+        <span class="badge">自动检测未启用 · 仅手动检测</span>
+        <small>启用方法见部署手册 §4.1。</small>
+      {% endif %}
       <small>仅检查公开状态接口，不登录、不签到。30 秒内复用最近结果。可达不代表账号可用。</small>
     </div>
   {% endif %}

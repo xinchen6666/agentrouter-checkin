@@ -17,8 +17,8 @@ async function main() {
     ...(process.env.CHECKIN_CHROMIUM_EXECUTABLE ? {executablePath: process.env.CHECKIN_CHROMIUM_EXECUTABLE} : {})});
   const contexts = [];
   try {
-    async function setup(options = {}) {
-      const context = await browser.newContext({viewport: {width: 1440, height: 1000}, ...options});
+    async function setup({preview = false, ...options} = {}) {
+      const context = await browser.newContext({viewport: {width: 1440, height: 1000}, serviceWorkers: 'block', ...options});
       contexts.push(context);
       const page = await context.newPage();
       const failures = [];
@@ -43,6 +43,14 @@ async function main() {
           await route.fulfill({status: 200, contentType, body: fs.readFileSync(path.join(staticDir, name))});
           return;
         }
+        if (preview && !request.headers()['hx-request']) {
+          assert.equal(request.method(), 'GET', 'Preview must be read-only');
+          const entry = fixtures.preview[url.pathname + url.search];
+          assert.ok(entry, `Missing isolated preview for ${url.pathname}`);
+          await route.fulfill(entry);
+          return;
+        }
+        if (preview) assert.equal(request.method(), 'GET', 'Preview must not send actions');
         if (request.method() === "POST") {
           requests.push({path: url.pathname, body: request.postData(), headers: await request.allHeaders()});
           if (url.pathname.endsWith("/delete")) {
@@ -1031,6 +1039,7 @@ async function main() {
       assert.equal(await noJs.page.locator("[data-runtime-panel][open] .runtime-inline-body").isVisible(), true);
       assert.equal(await noJs.page.locator("[data-runtime-panel][open] .runtime-inline-body").evaluate(element => getComputedStyle(element).position), "static");
     });
+    await require('./preview.cjs')({setup, check, origin, noErrors, outputDir});
     console.log(JSON.stringify({checks: results.length, passed: results, screenshots: outputDir}));
   } finally {
     for (const context of contexts) await context.close();

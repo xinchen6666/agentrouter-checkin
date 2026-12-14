@@ -71,7 +71,10 @@ def frontend(tmp_path):
     engine.dispose()
 
 
-@pytest.mark.parametrize("path", ["/", "/accounts", "/issues", "/reports", "/sites", "/notifications", "/binding", "/accounts/1/history"])
+NAV_PATHS = ("/", "/accounts", "/issues", "/reports", "/batches", "/sites", "/notifications", "/binding")
+
+
+@pytest.mark.parametrize("path", [*NAV_PATHS, "/accounts/1/history"])
 def test_full_pages_keep_strict_csp_and_versioned_local_assets(frontend, path):
     response = frontend.client.get(path)
     assert response.status_code == 200
@@ -95,6 +98,50 @@ def test_full_pages_keep_strict_csp_and_versioned_local_assets(frontend, path):
                      if tag == "link" and attrs.get("rel") == "stylesheet")
     assert theme_index < css_index
     assert "defer" not in elements.tags[theme_index][1]
+
+
+@pytest.mark.parametrize("fragment", [False, True])
+def test_schedule_hints_are_read_only_and_follow_master_switch(frontend, fragment, tmp_path):
+    from checkin_app.infra.models import NotifyChannelModel
+
+    config = frontend.client.app.state.settings
+    config.secret_key_path = tmp_path / "private-test-key"
+    config.db_url = f"sqlite:///{tmp_path}/private-test-db"
+    health = frontend.services.site_health = SimpleNamespace(list_results=lambda: {}, check=AsyncMock())
+
+    def read(path):
+        response = frontend.client.get(path, headers={"HX-Request": "true"} if fragment else {})
+        assert response.status_code == 200 and ("<html" not in response.text) == fragment
+        assert all(value not in response.text for value in (str(tmp_path), config.configured_token(),
+                   "private-test-key", "private-test-db", "private-test-config"))
+        return response.text
+
+    config.background_tasks_enabled = True
+    assert "未启用（见部署手册 §6.1）" in read("/")
+    assert "自动检测未启用 · 仅手动检测" in read("/sites")
+    daily = read("/notifications")
+    assert "定时日报</strong>" in daily and "未启用</span>" in daily
+    with frontend.accounts.session_factory() as session:
+        def add(name, mode, enabled):
+            session.add(NotifyChannelModel(name=name, kind="feishu_hook", enabled=enabled,
+                        config={"daily_mode": mode, "private": "private-test-config"}))
+            session.commit()
+        add("单条", "off", True)
+        add("停用", "extra", False)
+        assert "配置了日报的渠道均已停用" in read("/notifications")
+        add("汇总", "extra", True)
+        add("仅日报", "only", True)
+    config.auto_backup_enabled = config.site_health_enabled = True
+    config.auto_backup_time = "02:17"
+    config.site_health_interval_minutes = 45
+    assert "已启用 · 北京时间 02:17" in read("/")
+    assert "每 45 分钟自动检测" in read("/sites")
+    assert "已启用 · 2 个渠道" in read("/notifications")
+    config.background_tasks_enabled = False
+    assert "已暂停（后台任务已关闭）" in read("/")
+    assert "自动检测已暂停 · 仅手动检测" in read("/sites")
+    assert "2 个渠道已配置日报，后台任务已关闭" in read("/notifications")
+    health.check.assert_not_called()
 
 
 @pytest.mark.parametrize("path", ["/", "/accounts"])
@@ -328,6 +375,7 @@ def test_frontend_browser_smoke(frontend, tmp_path):
         assert response.status_code == 200, url
         assert 'offline-only' not in response.text
         fixtures['pages'][url] = {'status': 200, 'headers': dict(response.headers), 'body': response.text}
+    fixtures["preview"] = _preview_pages(frontend, now, live)
     fixture_file = tmp_path / "browser-fixtures.json"
     fixture_file.write_text(json.dumps(fixtures, ensure_ascii=False), encoding="utf-8")
     screenshots = Path(os.environ.get("CHECKIN_BROWSER_OUTPUT_DIR", str(tmp_path / "screenshots")))
@@ -339,5 +387,71 @@ def test_frontend_browser_smoke(frontend, tmp_path):
                              capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads(result.stdout.strip().splitlines()[-1])
-    assert summary["checks"] >= 37
+    assert summary["checks"] >= 42
     print(result.stdout)
+
+
+def _preview_pages(frontend, now, batch_id):
+    """Use one synthetic snapshot for every README image, including the login shell."""
+    from datetime import timedelta
+    from unittest.mock import patch
+    from sqlmodel import select
+    from checkin_app.infra.models import AccountModel, NotifyChannelModel, RunLogModel
+
+    with frontend.accounts.session_factory() as session:
+        accounts = session.exec(select(AccountModel)).all()
+        for account in accounts:
+            if account.id == 1:
+                account.name = "演示主账号"
+            elif account.id == 2:
+                account.name = "归档账号"
+            account.next_run_at = (now + timedelta(hours=13, minutes=account.id * 3)
+                                   if account.enabled and not account.manual_hold else None)
+        for log in session.exec(select(RunLogModel).where(RunLogModel.started_at == now)):
+            account = session.get(AccountModel, log.account_id)
+            log.started_at -= timedelta(hours=account.id)
+            log.finished_at = log.started_at + timedelta(seconds=4)
+            if account.last_status in ("failed", "unverified"):
+                log.status, log.reward, log.evidence = account.last_status, 0, {}
+            account.last_status, account.last_run_at = log.status, log.finished_at
+            log.message = {"success": f"已确认奖励 ${log.reward:.2f}", "unverified": "等待流水核验",
+                           "failed": "需要更新本站会话"}[log.status]
+        for kind, name, strategy in [("feishu_hook", "演示群通知", "always"), ("feishu_app", "每日运营", "on_change"),
+                                     ("telegram", "异常提醒", "fail_only")]:
+            session.add(NotifyChannelModel(kind=kind, name=name, enabled=False, strategy=strategy,
+                                           config={"managed_by": "web"}))
+        session.commit()
+
+    # Injected services do not start the scheduler, Bots, probes or dispatcher.
+    # Replace domain names only in the presentation fixture, never in site storage.
+    services = frontend.services
+    sites = [dict(site, base_url=f"https://{site['key']}.example", backup_urls=[])
+             for site in services.site_service.list_sites()]
+    settings = WebSettings(_env_file=None, admin_token=frontend.client.headers["X-Admin-Token"],
+                           admin_username="演示管理员", admin_password_hash="not-a-real-hash",
+                           background_tasks_enabled=True, auto_backup_enabled=False, site_health_enabled=False)
+    pages = {}
+    with patch.object(services.site_service, "list_sites", return_value=sites), \
+            TestClient(create_app(settings, services=services)) as client:
+        client.headers["X-Admin-Token"] = settings.configured_token()
+
+        def capture(url, key=None):
+            response = client.get(url)
+            assert response.status_code == 200 and response.url.path == url.split("?")[0]
+            assert all(s not in response.text for s in (settings.configured_token(), settings.configured_password_hash(),
+                                                        "offline-only", "frontend-test-only"))
+            # No cookies, credentials or live HTTP server in the browser harness.
+            pages[key or url] = {"status": 200, "body": response.text, "headers": {
+                name: response.headers[name] for name in ("content-security-policy", "content-type")}}
+
+        for path in (*NAV_PATHS, "/login", f"/batches/{batch_id}/detail", "/issues?kind=expiring&site_key=",
+                     "/reports?dimension=group&order=reliability"):
+            if path == "/accounts":
+                # Show the list before the first batch; the tasks page demonstrates progress separately.
+                with patch.object(services.checkin_service, "list_batches", return_value=[]):
+                    capture(path)
+            else:
+                capture(path)
+        with patch.object(services.site_health, "list_results", return_value={}):
+            capture("/sites", "/sites?empty")
+    return pages

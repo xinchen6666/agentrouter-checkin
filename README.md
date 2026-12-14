@@ -24,40 +24,60 @@
 
 | 使用场景 | 建议入口 |
 | --- | --- |
-| 第一次部署 | [Docker Compose 快速部署](#-5-分钟快速部署docker-compose) → [选择管理员登录方式](docs/DEPLOYMENT.md#3-配置-https-反代与鉴权) → [接入账号](#-账号接入指南) |
+| 第一次部署 | [Docker Compose 快速部署](#-5-分钟快速部署docker-compose) → [选择管理员登录方式](#第-3-步配置-https-反代鉴权nginx-或-caddy) → [接入账号](#-账号接入指南) |
 | 已经在用旧版本 | [备份与升级](docs/DEPLOYMENT.md#63-版本升级与数据库迁移) · **保留原配置和主密钥，不要重新初始化** |
 | 日常使用 | [批量整理](#5-分组标签和批量整理) · [任务与历史](#6-手动任务与历史核查) · [异常中心](#7-异常中心与-session-到期提醒) · [月报与导出](#8-收益报表签到日历与-csv) |
-| 运维与通知 | [每日汇总](#-每日汇总通知) · [站点检测](docs/DEPLOYMENT.md#41-可选站点连通性监测) · [备份与恢复](docs/DEPLOYMENT.md#61-在线一致性备份) · [Bot 配置](docs/BOT_SETUP.md) |
+| 运维与通知 | [每日汇总](#-每日汇总通知) · [站点检测](docs/DEPLOYMENT.md#41-可选站点连通性监测) · [每日自动热备](docs/DEPLOYMENT.md#可选每日自动快照) · [备份与恢复](docs/DEPLOYMENT.md#61-在线一致性备份) · [Bot 配置](docs/BOT_SETUP.md) |
 
 > [!IMPORTANT]
 > 从 v0.2.0 升级会将数据库从 v4 迁移到 v8。先验证数据库快照，再单独保存原密钥。自动备份、定时检测及日报默认关闭；已有 `ENABLE_BACKGROUND_TASKS=false` 的部署请检查总开关。
 
 ## 🖥 界面预览
 
-管理台采用左侧固定导航 + 右侧工作区的仪表台布局，深色为主视觉，浅色同等精致；窄屏自动切换为顶栏与侧滑抽屉。
+下图来自同一套隔离演示数据。桌面侧栏有 8 个入口，窄屏从顶栏打开导航。截图中的账号、流水、站点地址和检测结果均为示例。
 
-| 运行概览与奖励趋势（模拟数据 · [查看窄屏效果](docs/screenshots/dashboard-mobile.png)） | 账号管理（[多选与批量操作示例](docs/screenshots/selected-accounts.png)） |
+| 运行概览 | 账号管理 |
 | :---: | :---: |
-| ![运行概览](docs/screenshots/dashboard.png) | ![账号管理](docs/screenshots/accounts.png) |
-| **收益报表 · [手机端分组排行](docs/screenshots/reports-mobile.png)** | **异常中心 · [手机端筛选](docs/screenshots/issues-mobile.png)** |
-| ![收益报表](docs/screenshots/reports.png) | ![异常中心](docs/screenshots/issues.png) |
-| **分组与标签 · 批量整理** | **站点连通性 · 手动检测** |
-| ![账号分组与标签](docs/screenshots/account-labels.png) | ![站点健康监测](docs/screenshots/site-health.png) |
-| **站点配置** | **通知设置** |
-| ![站点配置](docs/screenshots/sites.png) | ![通知设置](docs/screenshots/notifications.png) |
-| **Bot 绑定** | **管理员登录** |
-| ![Bot 绑定](docs/screenshots/binding.png) | ![管理员登录](docs/screenshots/login-dark.png) |
+| ![运行概览与确认奖励趋势](docs/screenshots/dashboard.png) | ![账号列表与签到计划](docs/screenshots/accounts.png) |
+| **异常中心** | **收益报表** |
+| ![异常分类与 Session 到期提醒](docs/screenshots/issues.png) | ![月度收益与签到日历](docs/screenshots/reports.png) |
+| **批次任务** | **站点配置** |
+| ![批次任务与执行进度](docs/screenshots/batches.png) | ![站点配置与检测状态](docs/screenshots/sites.png) |
+| **通知设置** | **管理员登录** |
+| ![推送策略与定时日报](docs/screenshots/notifications.png) | ![管理员登录与主题切换](docs/screenshots/login-dark.png) |
 
 <details>
-<summary>浅色模式与移动端</summary>
+<summary>批量操作、连通性检测与 Bot 绑定</summary>
 
-| 浅色（日间瓷雾） | 移动端 | 登录页（移动端） |
-| :---: | :---: | :---: |
-| ![浅色模式](docs/screenshots/dashboard-light.png) | ![移动端](docs/screenshots/mobile-accounts.png) | ![移动端登录](docs/screenshots/login-mobile.png) |
+| 多选账号 | 分组与标签 |
+| :---: | :---: |
+| ![选择部分账号](docs/screenshots/selected-accounts.png) | ![批量整理分组与标签](docs/screenshots/account-labels.png) |
+| **站点检测结果** | **Bot 绑定** |
+| ![站点可达与异常示例](docs/screenshots/site-health.png) | ![确认 Bot 绑定身份](docs/screenshots/binding.png) |
 
 </details>
 
-> 截图使用隔离的演示数据，不含真实账号、凭据或服务器信息。部分历史界面以当前源码为准。
+<details>
+<summary>浅色模式：运行概览与登录页</summary>
+
+| 运行概览 | 管理员登录 |
+| :---: | :---: |
+| ![浅色运行概览](docs/screenshots/dashboard-light.png) | ![浅色管理员登录](docs/screenshots/login-light.png) |
+
+</details>
+
+<details>
+<summary>移动端：侧栏、主要页面与批次详情</summary>
+
+| 导航 | 运行概览 | 账号管理 | 管理员登录 |
+| :---: | :---: | :---: | :---: |
+| ![移动端导航](docs/screenshots/navigation-mobile.png) | ![移动端运行概览](docs/screenshots/dashboard-mobile.png) | ![移动端账号管理](docs/screenshots/mobile-accounts.png) | ![移动端登录](docs/screenshots/login-mobile.png) |
+
+| 异常筛选 | 分组排行 | 批次详情 |
+| :---: | :---: | :---: |
+| ![移动端异常中心](docs/screenshots/issues-mobile.png) | ![移动端收益报表](docs/screenshots/reports-mobile.png) | ![移动端批次详情](docs/screenshots/batch-detail-mobile.png) |
+
+</details>
 
 ---
 
@@ -75,9 +95,13 @@
 | **非阻塞批次与清晰统计** | 先受理、后进度；不同站点并发，同站点随机间隔，全局最多 3 个 Runner。时间展示带站点 IANA 时区与 UTC 偏移；今日状态按账户去重，尝试次数与确认奖励单独统计。 |
 | **从概览定位账号** | 今日执行进度 = 有结果的账号数 / 全部账号数（含暂停），成功率 = 成功或已签账号数 / 有结果的账号数。每个账号只取当前站点今日最后一次结果。点击状态卡、未运行数量或站点表中的数字查看对应账号。筛选只影响列表，不改变「全部立即签到」的执行范围。 |
 | **7 / 30 天奖励趋势** | 以各站点的本地今天为终点，按相对天数合并已确认的奖励。悬停、点按或用键盘聚焦查看每日明细。未确认与确认零元、没有记录分开标记；后续补确认后更新相应业务日。 |
-| **可配置通知 + 中文 Bot** | Web 管理飞书文本/卡片与 Telegram 通知（默认 `always`，既有策略保留）、单次测试和显式清空。Bot 支持自然中文、立即受理/最终汇总、持久消息去重及 Web 明确批准的免手填 ID 绑定。 |
+| **[异常中心与 Session 预警](#7-异常中心与-session-到期提醒)** | 按站点查找失败、待核验、人工暂停及已到期、7 天内到期的会话。缺少明确期限时单列为未知，不推测有效期，不自动补签。 |
+| **[批次任务](#6-手动任务与历史核查)与[月度报表](#8-收益报表签到日历与-csv)** | 按来源与状态查看受理回执和每个账号的结果。用签到日历对比已确认收益，按账号、站点或分组排行，按需导出 CSV。 |
+| **[站点连通性监测](#4-站点连通性检测)** | 可手动检查公开状态接口，定时检测默认关闭。查看最近一次耗时、连续异常和额度换算差异，无需登录或签到。 |
+| **[每日自动热备](docs/DEPLOYMENT.md#可选每日自动快照)** | 默认关闭。启用后在线备份 SQLite，校验成功后才轮换旧快照。快照不含主密钥，不能代替异地备份。 |
+| **可配置通知 + 中文 Bot** | Web 管理飞书文本/卡片与 Telegram 通知（默认 `always`，既有策略保留）、单次测试和显式清空。可按渠道开启[定时日报](#-每日汇总通知)，默认关闭。Bot 支持自然中文、立即受理/最终汇总、持久消息去重及 Web 明确批准的免手填 ID 绑定。 |
 | **可访问的本地前端** | 左侧导航 + 通透工作区的仪表台布局，深色 / 浅色 / 跟随系统三态（无闪烁、跨标签页同步），窄屏切换为顶栏与侧滑抽屉。减少动效适配、键盘跳转链接、页面内危险操作确认框（取消与 Esc 绝不发送请求）。后台轮询只刷新数据：不覆盖用户已勾选的授权、不重置已展开的进度列表、不打断正在阅读的提示；标签页隐藏时自动暂停轮询。全部图标、样式与动效本地托管，无 CDN、无内联脚本或样式。 |
-| **可选管理员登录页** | 配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后启用专属登录页：Argon2id 校验、签名且带有效期的 `HttpOnly` 会话 Cookie、登录后轮换 CSRF、失败限速与统一模糊提示。反代 `X-Admin-Token` 通道保持不变，可与登录页并存。 |
+| **[管理员登录与在线改密](#第-4-步可选启用管理员登录页)** | 配置 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD_HASH` 后启用专属登录页：Argon2id 校验、签名且带有效期的 `HttpOnly` 会话 Cookie、登录后轮换 CSRF、失败限速与统一模糊提示。管理员可在侧栏验证当前密码后修改登录名与密码，其他设备的旧会话随即失效。反代 `X-Admin-Token` 通道保持不变，可与登录页并存。 |
 
 ---
 
@@ -244,7 +268,7 @@ SESSION_TTL_SECONDS=43200
 ### 4. 站点连通性检测
 - 在 **站点配置** 中点击已启用站点的「立即检测」，查看公开接口是否可达、耗时、HTTP 状态、连续异常次数、最近成功时间和额度换算差异。检查时间按北京时间展示；打开或刷新页面只读取上次结果，不发送检测请求。
 - 只对该站点的主域名发送一次 `GET /api/status`，使用站点代理或直连，不使用账号代理、Cookie 或令牌，不跟随跳转、不重试、不登录、不签到。30 秒内复用同一站点的结果。**可达不代表账号有效；检测失败也不会自动停站或暂停账号。**
-- 自动检测默认关闭。按需设置 `SITE_HEALTH_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重建容器后默认每 30 分钟检测一次。超过设置间隔的结果会标记为过期，修改站点配置后重新检测。
+- 自动检测默认关闭。按需设置 `SITE_HEALTH_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重建容器后默认每 30 分钟检测一次。超过设置间隔的结果会标记为过期，修改站点配置后重新检测。站点页会区分「未启用」与因后台任务关闭而「已暂停」。
 
 ### 5. 分组、标签和批量整理
 - 新增或编辑账号时可指定一个分组（最多 32 个字符），添加最多 8 个标签（每个最多 24 个字符），用中英文逗号或顿号分隔。标签不区分大小写，重复时保留首次写法。**这些是明文管理信息，请勿填写密码、令牌或代理凭据。**
@@ -318,7 +342,7 @@ SESSION_TTL_SECONDS=43200
 
 ## 📊 每日汇总通知
 
-在 **通知设置 → 修改配置 / 策略 → 每日汇总** 中按渠道设置。新建和已有渠道均默认关闭；自动投递需要 `ENABLE_BACKGROUND_TASKS=true`，不需要再配置定时器。
+在 **通知设置 → 修改配置 / 策略 → 每日汇总** 中按渠道设置。新渠道默认不发日报，已有渠道保留原设置。页面显示日报的启用渠道数或暂停原因，不代表已经送达；自动投递需要 `ENABLE_BACKGROUND_TASKS=true`，不需要再配置定时器。
 
 | 发送方式 | 单条通知 | 日报 |
 | :--- | :--- | :--- |
@@ -365,7 +389,7 @@ SESSION_TTL_SECONDS=43200
 ## 🛡️ 备份、验证与深入文档
 
 - **升级至 schema v8**：先手工备份 SQLite 数据库并单独备份原主密钥，确认旧实例退出后再启动新版本。首次新增到期时间列时，使用原密钥分批读取旧 Session，回填可确定的绝对到期时间；未知条目保留为空，不为回填改写密文。从 v6 或更早升级还会新增账号分组、标签和站点最新检测表；已有账号默认未分组、无标签。从 v5 或更早升级还会补齐账号选择版本，从 v4 或更早升级还会新增日报投递表和批次时间索引。不会自动开启定时检测、日报或备份。Compose 现在遵循 `ENABLE_BACKGROUND_TASKS`，如曾设置为 `false`，请在升级前确认是否仍要关闭后台任务。
-- **可选每日自动备份**：设置 `AUTO_BACKUP_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重新创建容器后生效。默认北京时间 03:00 生成快照、保留最近 7 份。晚启动只补当天，复制或校验失败不清理旧快照。默认容器目录 `/app/data/checkin.db.auto-backups/` 与数据库同卷，**不包含主密钥，不能替代异地备份和升级前手工备份**。详见[部署与恢复说明](docs/DEPLOYMENT.md#61-在线一致性备份)。
+- **可选每日自动备份**：设置 `AUTO_BACKUP_ENABLED=true` 并保持 `ENABLE_BACKGROUND_TASKS=true`，重新创建容器后生效。默认北京时间 03:00 生成快照、保留最近 7 份。概览只显示备份计划，实际备份结果仍需核查快照。晚启动只补当天，复制或校验失败不清理旧快照。默认容器目录 `/app/data/checkin.db.auto-backups/` 与数据库同卷，**不包含主密钥，不能替代异地备份和升级前手工备份**。详见[部署与恢复说明](docs/DEPLOYMENT.md#61-在线一致性备份)。
 - **手工 SQLite 在线热备（包含已提交的 WAL 数据并校验完整性）**：
   ```bash
   snapshot="agentrouter-checkin-$(date -u +%Y%m%dT%H%M%SZ).db"

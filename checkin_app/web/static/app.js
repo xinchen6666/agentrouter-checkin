@@ -221,13 +221,21 @@ function setSidebarOpen(open) {
   if (scrim) scrim.hidden = !open;
   if (trigger) trigger.setAttribute("aria-expanded", open ? "true" : "false");
   document.body.classList.toggle("has-open-nav", open);
+  const workspace = document.querySelector(".app-body");
+  if (workspace) workspace.inert = open;
   if (open) {
     const first = sidebar.querySelector("a[href]");
     if (first) first.focus({preventScroll: true});
+    sidebar.querySelector("[aria-current=page]")?.scrollIntoView({block: "nearest"});
   } else if (trigger && document.activeElement && sidebar.contains(document.activeElement)) {
     trigger.focus({preventScroll: true});
   }
 }
+
+// An open compact drawer must not leave the desktop workspace inert on rotation.
+window.matchMedia?.("(max-width: 860px)")?.addEventListener?.("change", event => {
+  if (!event.matches && document.querySelector("[data-sidebar].is-open")) setSidebarOpen(false);
+});
 
 /* ---------- Row overflow menus ---------- */
 function closeAllMenus() {
@@ -872,10 +880,11 @@ document.addEventListener("click", function (event) {
 
   const openPasswordDrawer = target.closest("[data-open-password-drawer]");
   if (openPasswordDrawer) {
-    setSidebarOpen(false);
+    const compact = openPasswordDrawer.closest(".sidebar.is-open");
+    if (compact) setSidebarOpen(false);
     const host = document.getElementById("admin-password-drawer");
     if (host) {
-      drawerTriggers.set(host.id, openPasswordDrawer);
+      drawerTriggers.set(host.id, compact ? document.querySelector("[data-nav-open]") : openPasswordDrawer);
       openDrawerHost(host);
     }
     return;
